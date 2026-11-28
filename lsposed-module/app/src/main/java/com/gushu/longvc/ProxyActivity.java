@@ -21,6 +21,7 @@ import android.view.WindowInsets;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -43,6 +44,7 @@ public final class ProxyActivity extends Activity {
     private EditText password;
     private EditText sni;
     private EditText url;
+    private CheckBox monitor;
     private TextView userLabel;
     private TextView passwordLabel;
     private TextView sniLabel;
@@ -52,6 +54,8 @@ public final class ProxyActivity extends Activity {
     private Button test;
     private Button verify;
     private boolean busy;
+    private boolean stopping;
+    private int operationId;
     private ConnectivityManager connectivity;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refreshNetwork = () -> {
@@ -147,6 +151,10 @@ public final class ProxyActivity extends Activity {
         sniLabel = label(R.string.proxy_sni);
         sni = input(sniLabel, R.id.proxy_sni_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         url = field(R.string.proxy_url, R.id.proxy_url_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        monitor = new CheckBox(this);
+        monitor.setText(R.string.proxy_monitor);
+        monitor.setMinHeight(dp(48));
+        fields.addView(monitor);
         user.setSaveEnabled(false);
         password.setSaveEnabled(false);
         url.setSaveEnabled(false);
@@ -172,7 +180,7 @@ public final class ProxyActivity extends Activity {
         fields.addView(verify);
         fields.addView(start);
         refresh = button(R.string.refresh, this::checkStatus);
-        stop = button(R.string.proxy_stop, () -> run(controller::stop, false));
+        stop = button(R.string.proxy_stop, () -> run(controller::stop, false, true));
         actions.addView(refresh, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
         actions.addView(stop, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 2));
     }
@@ -180,13 +188,15 @@ public final class ProxyActivity extends Activity {
     private void confirmStart() {
         ProxyProfile profile = profile();
         if (profile == null) return;
-        String address = value(url).trim().isEmpty() ? "" : testAddress();
+        boolean automaticChecks = monitor.isChecked();
+        String address = value(url).trim().isEmpty() && !automaticChecks ? "" : testAddress();
         if (address == null) return;
         new AlertDialog.Builder(this)
                 .setTitle(R.string.proxy_confirmation)
                 .setMessage(address.isEmpty() ? R.string.proxy_confirmation_detail : R.string.proxy_confirmation_test)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.proxy_start, (dialog, which) -> run(() -> controller.start(profile, address), false))
+                .setPositiveButton(R.string.proxy_start,
+                        (dialog, which) -> run(() -> controller.start(profile, address, automaticChecks), false))
                 .show();
     }
 
@@ -233,12 +243,19 @@ public final class ProxyActivity extends Activity {
     }
 
     private void run(ProxyTask task, boolean statusOnly) {
+        run(task, statusOnly, false);
+    }
+
+    private void run(ProxyTask task, boolean statusOnly, boolean recovery) {
+        if (stopping) return;
+        int id = ++operationId;
+        stopping = recovery;
         busy = true;
         setButtons(false);
         TextView target = statusOnly ? routeStatus : result;
         target.setVisibility(View.VISIBLE);
         target.setText(R.string.proxy_working);
-        WORKER.execute(() -> {
+        (recovery ? RootProxyController.RECOVERY_WORKER : WORKER).execute(() -> {
             String code = "unknown";
             long begin = SystemClock.elapsedRealtime();
             try {
@@ -251,15 +268,17 @@ public final class ProxyActivity extends Activity {
             long elapsed = SystemClock.elapsedRealtime() - begin;
             String status = code;
             runOnUiThread(() -> {
-                if (isDestroyed() || isFinishing()) return;
+                if (isDestroyed() || isFinishing() || id != operationId) return;
                 busy = false;
+                stopping = false;
                 setButtons(true);
                 if ("response".equals(status)) target.setText(getString(R.string.proxy_response, elapsed));
                 else target.setText(statusText(status));
                 if (connectivity == null) return;
                 if (!statusOnly) {
                     checkStatus();
-                } else if ("routed".equals(status) || "route_unverified".equals(status)) {
+                } else if ("routed".equals(status) || "route_unverified".equals(status)
+                        || "healthy".equals(status) || status.startsWith("health_")) {
                     main.removeCallbacks(refreshNetwork);
                     main.postDelayed(refreshNetwork, 8000);
                 }
@@ -271,6 +290,11 @@ public final class ProxyActivity extends Activity {
         return switch (status) {
             case "routed" -> R.string.proxy_routed;
             case "verified" -> R.string.proxy_verified;
+            case "healthy" -> R.string.proxy_healthy;
+            case "health_conflict" -> R.string.proxy_health_conflict;
+            case "health_conflict_unknown" -> R.string.proxy_health_conflict_unknown;
+            case "health_dns_failed" -> R.string.proxy_health_dns_failed;
+            case "health_probe_failed" -> R.string.proxy_health_failed;
             case "route_unverified" -> R.string.proxy_route_unverified;
             case "stopped" -> R.string.proxy_stopped;
             case "crash_recovered" -> R.string.proxy_crash_recovered;
@@ -279,6 +303,9 @@ public final class ProxyActivity extends Activity {
             case "busy" -> R.string.proxy_busy;
             case "residue", "route_busy" -> R.string.proxy_residue;
             case "competing_proxy" -> R.string.proxy_competing;
+            case "conflict_unknown" -> R.string.proxy_conflict_unknown;
+            case "cancelled" -> R.string.proxy_cancelled;
+            case "start_recovered" -> R.string.proxy_start_recovered;
             case "timeout" -> R.string.proxy_timeout;
             case "connection_failed" -> R.string.proxy_connection_failed;
             case "invalid_configuration" -> R.string.proxy_invalid;
@@ -294,7 +321,8 @@ public final class ProxyActivity extends Activity {
     }
 
     private void setButtons(boolean enabled) {
-        for (Button button : new Button[]{start, stop, refresh, test, verify}) button.setEnabled(enabled);
+        for (Button button : new Button[]{start, refresh, test, verify}) button.setEnabled(enabled);
+        stop.setEnabled(!stopping);
     }
 
     private EditText field(int text, int id, int type) {

@@ -25,6 +25,8 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
 import io.github.libxposed.service.XposedService;
@@ -497,6 +499,7 @@ public final class MainActivity extends Activity
     }
 
     private RuntimeState restoreServices(RootController controller, RootProxyController proxy) throws Exception {
+        Future<String> proxyRecovery = proxy == null ? null : RootProxyController.RECOVERY_WORKER.submit(proxy::stop);
         RuntimeState media = null;
         Exception mediaFailure = null;
         try {
@@ -504,13 +507,11 @@ public final class MainActivity extends Activity
         } catch (IOException | RuntimeException failure) {
             mediaFailure = failure;
         }
-        if (proxy != null) {
+        if (proxyRecovery != null) {
             String result = "unknown";
             try {
-                result = proxy.stop();
-            } catch (InterruptedException interrupted) {
-                throw interrupted;
-            } catch (Exception unavailable) {
+                result = proxyRecovery.get();
+            } catch (ExecutionException unavailable) {
                 // Limit the recovery notice to localized results, without raw root output.
             }
             if (!"stopped".equals(result)) {

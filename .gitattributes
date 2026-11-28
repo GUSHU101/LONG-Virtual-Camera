@@ -2,6 +2,7 @@
 # when contributors build from Windows with core.autocrlf=true.
 lsposed-module/gradlew text eol=lf
 lsposed-module/**/*.sh text eol=lf
+lsposed-module/**/*.awk text eol=lf
 lsposed-module/**/*.gradle text eol=lf
 lsposed-module/**/META-INF/xposed/* text eol=lf
 .github/workflows/*.yml text eol=lf

@@ -11,14 +11,22 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 final class RootProxyController {
+    static final ExecutorService RECOVERY_WORKER = Executors.newSingleThreadExecutor();
     private static final String DIR = "/data/cr/proxy";
     private static final String ASSETS = "proxy/arm64-v8a/";
     private static final String SCRIPT = "longvc-proxy.sh";
+    private static final String ROUTE_CHECK = "route-check.awk";
     private static final String BINARY = "sing-box";
     private static final String TRUSTED = RootShell.TRUSTED_STORAGE + "trusted_dir /data/cr && trusted_dir " + DIR;
     private static final Object LIFECYCLE = new Object();
+    private static final Object RECOVERY = new Object();
+    private static final AtomicLong GENERATION = new AtomicLong();
+    private static volatile boolean stopping;
     private final Context context;
     private final RootShell shell = new RootShell();
 
@@ -26,18 +34,33 @@ final class RootProxyController {
         this.context = context.getApplicationContext();
     }
 
-    String start(ProxyProfile profile, String url) throws Exception {
+    String start(ProxyProfile profile, String url, boolean monitor) throws Exception {
+        long generation = GENERATION.get();
         byte[] config = (url + "\n" + (url.isEmpty() ? "" : profile.config(false)) + "\n"
                 + profile.config(true)).getBytes(StandardCharsets.UTF_8);
         synchronized (LIFECYCLE) {
+            if (stopping || generation != GENERATION.get()) return "cancelled";
             install();
-            return invoke("start", config);
+            String fence = readFence();
+            if (fence == null) return "unknown";
+            if (stopping || generation != GENERATION.get()) return "cancelled";
+            String result = invoke("start " + fence + (monitor ? " monitor" : " manual"), config);
+            if ("timeout".equals(result) || "unknown".equals(result)) {
+                return "stopped".equals(stop()) ? "start_recovered" : "recovery_unverified";
+            }
+            return result;
         }
     }
 
     String stop() throws Exception {
-        synchronized (LIFECYCLE) {
-            return inspect("stop", null);
+        synchronized (RECOVERY) {
+            stopping = true;
+            GENERATION.incrementAndGet();
+            try {
+                return inspect("stop", null);
+            } finally {
+                stopping = false;
+            }
         }
     }
 
@@ -48,17 +71,35 @@ final class RootProxyController {
     }
 
     String test(ProxyProfile profile, String url) throws Exception {
+        long generation = GENERATION.get();
         byte[] payload = (url + "\n" + profile.config(false)).getBytes(StandardCharsets.UTF_8);
         synchronized (LIFECYCLE) {
             install();
-            return invoke("test", payload);
+            return withFence("test", payload, generation);
         }
     }
 
     String verify(String url) throws Exception {
+        long generation = GENERATION.get();
         synchronized (LIFECYCLE) {
-            return inspect("verify", (url + "\n").getBytes(StandardCharsets.UTF_8));
+            return withFence("verify", (url + "\n").getBytes(StandardCharsets.UTF_8), generation);
         }
+    }
+
+    private String withFence(String action, byte[] input, long generation) throws Exception {
+        String fence = readFence();
+        if (stopping || generation != GENERATION.get()) return "cancelled";
+        return fence == null ? "unknown" : inspect(action + " " + fence, input);
+    }
+
+    private String readFence() throws IOException, InterruptedException {
+        RootShell.Result result = shell.execute(TRUSTED + " || exit 1; "
+                + "if [ -f " + DIR + "/stop.epoch ]; then cat " + DIR + "/stop.epoch; else echo initial; fi", 12);
+        if (!result.ok()) return null;
+        for (String line : result.output.split("\\R")) {
+            if (line.equals("initial") || line.matches("[0-9a-f-]{36}")) return line;
+        }
+        return null;
     }
 
     private String inspect(String action, byte[] input) throws Exception {
@@ -66,7 +107,7 @@ final class RootProxyController {
                 + " ]; then echo proxy=stopped; else " + TRUSTED + "; fi", 12);
         if (!state.ok()) return "unknown";
         if (state.hasLine("proxy=stopped")) return "stopped";
-        stage(SCRIPT, scriptDigest());
+        stageController();
         return invoke(action, input);
     }
 
@@ -76,7 +117,7 @@ final class RootProxyController {
         String command = TRUSTED + " || exit 1; "
                 + verify(path, sha) + " || exit 1; exec sh " + path + " " + action;
         RootShell.Result result = input == null ? shell.execute(command, 20)
-                : shell.stream(command, new ByteArrayInputStream(input), "start".equals(action) ? 58 : 24);
+                : shell.stream(command, new ByteArrayInputStream(input), action.startsWith("start ") ? 58 : 24);
         if (result.timedOut) return "timeout";
         if (result.outputTruncated || result.streamError != null) return "unknown";
         // The helper prints only structured operation codes. Do not display su or core logs.
@@ -97,10 +138,15 @@ final class RootProxyController {
         }
         if (coreDigest == null || !coreDigest.matches("[a-f0-9]{64}")) throw new IOException("proxy_asset");
         stage(BINARY, coreDigest);
-        stage(SCRIPT, scriptDigest());
+        stageController();
     }
 
-    private void stage(String name, String expected) throws Exception {
+    private void stageController() throws IOException, InterruptedException, NoSuchAlgorithmException {
+        stage(ROUTE_CHECK, assetDigest(ROUTE_CHECK));
+        stage(SCRIPT, assetDigest(SCRIPT));
+    }
+
+    private void stage(String name, String expected) throws IOException, InterruptedException {
         String target = DIR + "/" + name;
         if (shell.execute(TRUSTED + " && " + verify(target, expected), 16).ok()) return;
         String temp = DIR + "/.upload-" + UUID.randomUUID();
@@ -117,8 +163,12 @@ final class RootProxyController {
     }
 
     private String scriptDigest() throws IOException, NoSuchAlgorithmException {
+        return assetDigest(SCRIPT);
+    }
+
+    private String assetDigest(String name) throws IOException, NoSuchAlgorithmException {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (InputStream input = context.getAssets().open(ASSETS + SCRIPT)) {
+        try (InputStream input = context.getAssets().open(ASSETS + name)) {
             byte[] buffer = new byte[4096];
             int count;
             while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);

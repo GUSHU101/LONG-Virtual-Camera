@@ -144,6 +144,7 @@
     <string name="proxy_stop">停止代理并验证恢复</string>
     <string name="proxy_test">通过此上游测试链接</string>
     <string name="proxy_verify">通过当前 TUN 测试链接</string>
+    <string name="proxy_monitor">启用后定期检查此链接</string>
     <string name="proxy_back">返回设置</string>
     <string name="proxy_confirmation">启用系统透明代理？</string>
     <string name="proxy_confirmation_detail">测试链接为空。继续后只检查系统路由，上游和实际连通性需要单独验证。</string>
@@ -152,6 +153,11 @@
     <string name="proxy_working">正在检查代理…</string>
     <string name="proxy_routed">IPv4、IPv6 路由检查通过。网站连通性以测试结果为准。</string>
     <string name="proxy_verified">本次测试链接已通过系统 TUN 收到响应。</string>
+    <string name="proxy_healthy">路由检查通过，最近一次后台链接检查收到响应。</string>
+    <string name="proxy_health_conflict">运行期间检测到其他代理组件。可停止代理并检查路由恢复。</string>
+    <string name="proxy_health_conflict_unknown">代理仍在运行，暂时无法读取防火墙或其他 TUN 的状态。</string>
+    <string name="proxy_health_dns_failed">路由存在，后台链接检查遇到 DNS 解析失败。</string>
+    <string name="proxy_health_failed">路由存在，最近一次后台链接检查失败。可手动重测或停止代理。</string>
     <string name="proxy_route_unverified">代理进程仍在，但接口、策略规则或实际路由检查失败。</string>
     <string name="proxy_crash_recovered">代理核心异常退出，所占用的路由已恢复。</string>
     <string name="proxy_stopped">代理已停止，或尚未部署。</string>
@@ -162,7 +168,10 @@
     <string name="proxy_permission_failed">系统权限阻止了核心启动或网络操作。</string>
     <string name="proxy_device_unsupported">无法访问 TUN 或读取设备的 IPv4、IPv6 策略路由。</string>
     <string name="proxy_busy">有另一项代理操作正在执行。</string>
-    <string name="proxy_competing">检测到其他 TUN 或 TPROXY。请先停用现有系统代理再接管。</string>
+    <string name="proxy_competing">检测到其他 TUN 或透明代理转发规则。请先停止现有代理。</string>
+    <string name="proxy_conflict_unknown">无法读取网络或防火墙状态，已暂停启动。</string>
+    <string name="proxy_cancelled">本次代理操作已取消。</string>
+    <string name="proxy_start_recovered">启动超时或状态丢失，已确认核心和路由恢复。</string>
     <string name="proxy_already_running">代理已在运行。更换配置前请先停止。</string>
     <string name="proxy_invalid">请检查协议、服务器、端口和认证信息。</string>
     <string name="proxy_url_invalid">请输入不含用户名和密码的 HTTP 或 HTTPS 链接。</string>

@@ -6,7 +6,9 @@ trap 'if [[ -n ${fixture_pid:-} ]]; then kill "$fixture_pid" 2>/dev/null || true
 mkdir "$root/bin"
 launcher=lsposed-module/app/src/main/proxy/longvc-proxy.sh
 sed -e "s|/data/cr/proxy|$root|g" \
+    -e 's|/dev/tun|/dev/null|' \
     -e "s|^export PATH=.*|export PATH=\"$root/bin:\$PATH\"|" "$launcher" > "$root/control.sh"
+cp lsposed-module/app/src/main/proxy/route-check.awk "$root/route-check.awk"
 
 cat > "$root/bin/id" <<'SH'
 #!/bin/sh
@@ -26,17 +28,20 @@ case "$*" in
         ;;
     '-4 route show table 39761')
         [ "${NETWORK:-}" != route ] || echo 'default dev another-tun'
-        case "${NETWORK:-}" in ready|shadowed|down) echo 'default dev lvcproxy0' ;; esac
+        case "${NETWORK:-}" in
+            ready|shadowed|down) cat "$FIXTURE/coverage4" ;;
+            partial) head -n 1 "$FIXTURE/coverage4" ;;
+        esac
         ;;
     '-6 route show table 39761')
-        case "${NETWORK:-}" in ready|shadowed|down) echo 'default dev lvcproxy0'; exit 0 ;; esac
+        case "${NETWORK:-}" in ready|shadowed|down|partial) cat "$FIXTURE/coverage6"; exit 0 ;; esac
         echo 'Error: ipv6: FIB table does not exist.' >&2
         exit 2
         ;;
     '-o link show')
         [ "${NETWORK:-}" != link ] || echo '7: lvcproxy0: <UP> mtu 1400'
         case "${NETWORK:-}" in
-            ready|shadowed) echo '7: lvcproxy0: <UP,LOWER_UP> mtu 1400' ;;
+            ready|shadowed|partial) echo '7: lvcproxy0: <UP,LOWER_UP> mtu 1400' ;;
             down) echo '7: lvcproxy0: <LOWER_UP> mtu 1400' ;;
         esac
         ;;
@@ -55,10 +60,21 @@ case "$*" in
         awk -v line="$priority: $*" '{ raw=$0; gsub(/ \[detached\]| \[unresolved\]/, ""); if ($0!=line) print raw }' "$source" > "$source.tmp"
         mv "$source.tmp" "$source"
         ;;
+    'tuntap show') [ "${NETWORK:-}" != unreadable_firewall ] || exit 13 ;;
     *) exit 2 ;;
 esac
 SH
 chmod +x "$root/bin/id" "$root/bin/ip"
+cat > "$root/bin/iptables-save" <<'SH'
+#!/bin/sh
+case "${NETWORK:-}" in
+    unreadable_tables) exit 13 ;;
+    redirect) echo '-A OUTPUT -p tcp -j REDIRECT --to-ports 31001' ;;
+esac
+SH
+cp "$root/bin/iptables-save" "$root/bin/ip6tables-save"
+printf '#!/bin/sh\nexit 0\n' > "$root/bin/nft"
+chmod +x "$root/bin/iptables-save" "$root/bin/ip6tables-save" "$root/bin/nft"
 bash -n "$launcher"
 export FIXTURE="$root"
 control() { bash "$root/control.sh" "$@"; }
@@ -66,6 +82,9 @@ control() { bash "$root/control.sh" "$@"; }
 [[ $(control status) == proxy=stopped ]]
 [[ $(control stop) == proxy=stopped ]]
 [[ $(NETWORK=unavailable control status || true) == proxy=route_unavailable ]]
+[[ $(NETWORK=unreadable_firewall control start </dev/null || true) == proxy=conflict_unknown ]]
+[[ $(NETWORK=unreadable_tables control start </dev/null || true) == proxy=conflict_unknown ]]
+[[ $(NETWORK=redirect control start </dev/null || true) == proxy=competing_proxy ]]
 for state in rule route link; do
     [[ $(NETWORK=$state control status) == proxy=residue ]]
     [[ $(NETWORK=$state control stop || true) == proxy=recovery_unverified ]]
@@ -79,8 +98,14 @@ exec 9>&-
 
 # Execute real process ownership checks against an isolated, inert executable.
 cat > "$root/fixture.c" <<'C'
+#include <string.h>
 #include <unistd.h>
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "check")) return 0;
+    if (argc > 1 && !strcmp(argv[1], "tools")) {
+        sleep(8);
+        return 1;
+    }
     for (;;) pause();
 }
 C
@@ -107,8 +132,42 @@ cat > "$root/rules6" <<'RULES'
 8860: from all nop
 RULES
 printf '%s %s test-session\n' "$(cat /proc/sys/kernel/random/boot_id)" "$(readlink /proc/self/ns/net)" > "$root/session.id"
+python3 - "$root" <<'PY'
+import ipaddress
+from pathlib import Path
+import re
+import sys
+
+base = Path(sys.argv[1])
+profile = Path('lsposed-module/app/src/main/java/com/gushu/longvc/ProxyProfile.java').read_text(encoding='utf-8')
+block = profile.split('"route_exclude_address"', 1)[1].split('"mtu"', 1)[0]
+excluded = list(map(ipaddress.ip_network, re.findall(r'\.put\("([.:a-f0-9/]+)"\)', block)))
+hash_input = []
+for family, default in [(4, '0.0.0.0/0'), (6, '::/0')]:
+    prefixes = [ipaddress.ip_network(default)]
+    for item in excluded:
+        if item.version == family:
+            prefixes = [entry for network in prefixes for entry in
+                        (network.address_exclude(item) if item.subnet_of(network) else [network])]
+    routes = sorted(f'{prefix} dev lvcproxy0\n' for prefix in prefixes)
+    (base / f'coverage{family}').write_text(''.join(routes), encoding='ascii')
+    hash_input.extend(sorted(f'{int(prefix.network_address):0{prefix.max_prefixlen}b}'[:prefix.prefixlen] + '\n'
+                             for prefix in prefixes))
+    if family == 4:
+        hash_input.append('\n')
+(base / 'digest-input').write_text(''.join(hash_input), encoding='ascii')
+PY
+cp "$root/rules4" "$root/owned.4"
+cp "$root/rules6" "$root/owned.6"
+sha256sum "$root/digest-input" | cut -d ' ' -f 1 > "$root/routes.sha256"
 # Retain no core.pid, as in the reported failure. Ignore any stale PID marker.
+[[ $(NETWORK=ready control status) == proxy=route_unverified ]]
+printf '%s\n' test-session > "$root/session.ready"
 [[ $(NETWORK=ready control status) == proxy=routed ]]
+[[ $(NETWORK=partial control status) == proxy=route_unverified ]]
+sed -i 's/from 0\.0\.0\.0 iif/from 0.0.0.0\/32 iif/' "$root/rules4"
+[[ $(NETWORK=ready control status) == proxy=routed ]]
+sed -i 's/from 0\.0\.0\.0\/32 iif/from 0.0.0.0 iif/' "$root/rules4"
 [[ $(NETWORK=shadowed control status) == proxy=route_unverified ]]
 [[ $(NETWORK=down control status) == proxy=route_unverified ]]
 printf '8854: from all lookup main\n' >> "$root/rules4"
@@ -120,4 +179,15 @@ fixture_pid=''
 [[ ! -s "$root/rules6" ]]
 : > "$root/rules4"
 [[ $(control stop) == proxy=stopped ]]
-echo 'Proxy status, PID discovery, scoped recovery, route conflicts and lock contention passed'
+old_fence=$(control fence)
+{ printf 'http://192.0.2.1/\n{}\n{}\n'; } | control start "$old_fence" > "$root/start-result" &
+start_task=$!
+for ((i = 0; i < 40; i++)); do
+    compgen -G "$root/probe.*.result" >/dev/null && break
+    sleep 0.05
+done
+[[ $(control stop) == proxy=stopped ]]
+wait "$start_task" 2>/dev/null || true
+[[ $(cat "$root/start-result") == proxy=cancelled ]]
+[[ $(control start "$old_fence" </dev/null || true) == proxy=cancelled ]]
+echo 'Coverage, equivalent rule formats, proxy conflicts, cancellation and scoped recovery passed'
