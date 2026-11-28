@@ -8,6 +8,7 @@ import java.net.URI;
 import java.util.UUID;
 
 final class ProxyProfile {
+    static final String DEFAULT_TEST_URL = "https://www.google.com/generate_204";
     enum Protocol {
         SOCKS5("socks", false), HTTP("http", false), HTTPS("http", true),
         VLESS("vless", true), VMESS("vmess", true), HYSTERIA2("hysteria2", true);
@@ -27,14 +28,20 @@ final class ProxyProfile {
     private final String user;
     private final String secret;
     private final String serverName;
+    final ProxyDns dns;
 
     ProxyProfile(Protocol protocol, String host, String port, String user, String secret, String serverName) {
+        this(protocol, host, port, user, secret, serverName, ProxyDns.AUTO);
+    }
+
+    ProxyProfile(Protocol protocol, String host, String port, String user, String secret, String serverName, ProxyDns dns) {
         this.protocol = protocol;
+        this.dns = dns;
         this.server = ProxyEndpoint.hostName(host);
         this.port = ProxyEndpoint.portNumber(port);
         this.user = user.trim();
         this.secret = secret;
-        this.serverName = serverName.trim().isEmpty() ? server : ProxyEndpoint.hostName(serverName);
+        this.serverName = serverName.trim().isEmpty() ? "" : ProxyEndpoint.hostName(serverName);
         if (secret.length() > 512 || ProxyEndpoint.hasControls(secret) || this.user.length() > 255 || ProxyEndpoint.hasControls(this.user)) {
             throw new IllegalArgumentException("credentials");
         }
@@ -61,11 +68,19 @@ final class ProxyProfile {
         }
     }
 
+    boolean usesGatewayHostname() { return !ProxyEndpoint.isIpLiteral(server); }
+    boolean canUseAutomaticDoh() { return ProxyEndpoint.canUseAutomaticDoh(server); }
+
     JSONObject config(boolean system) throws JSONException {
+        return config(system, dns.attempts(usesGatewayHostname(), false)[0]);
+    }
+
+    JSONObject config(boolean system, ProxyDns resolver) throws JSONException {
         JSONObject upstream = new JSONObject().put("type", protocol.outbound).put("tag", "upstream")
                 .put("server", server).put("server_port", port);
         if (protocol.tls) {
-            upstream.put("tls", new JSONObject().put("enabled", true).put("server_name", serverName));
+            upstream.put("tls", new JSONObject().put("enabled", true)
+                    .put("server_name", serverName.isEmpty() ? server : serverName));
         }
         switch (protocol) {
             case SOCKS5, HTTP, HTTPS -> {
@@ -77,6 +92,12 @@ final class ProxyProfile {
             case HYSTERIA2 -> upstream.put("password", secret);
         }
         JSONArray dnsServers = new JSONArray().put(new JSONObject().put("type", "local").put("tag", "bootstrap"));
+        if (usesGatewayHostname() && !resolver.address.isEmpty()) {
+            dnsServers.put(new JSONObject().put("type", "https").put("tag", "gateway-dns")
+                    .put("server", resolver.address).put("path", "/dns-query").put("connect_timeout", "4s")
+                    .put("tls", new JSONObject().put("enabled", true).put("server_name", resolver.tlsName)));
+            upstream.put("domain_resolver", "gateway-dns");
+        }
         JSONObject route = new JSONObject().put("final", "upstream")
                 .put("auto_detect_interface", true).put("default_domain_resolver", "bootstrap");
         JSONArray outbounds = new JSONArray().put(upstream);
@@ -118,5 +139,12 @@ final class ProxyProfile {
         }
         return parsed.toASCIIString();
     }
+
+    Protocol protocol() { return protocol; }
+    String server() { return server; }
+    int port() { return port; }
+    String user() { return user; }
+    String secret() { return secret; }
+    String certificateName() { return serverName; }
 
 }

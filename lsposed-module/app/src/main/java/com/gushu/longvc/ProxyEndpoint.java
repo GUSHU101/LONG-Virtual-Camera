@@ -96,6 +96,26 @@ record ProxyEndpoint(String scheme, String host, int port, String user, String p
         return value.chars().anyMatch(ch -> ch <= 31 || ch == 127);
     }
 
+    static boolean isIpLiteral(String host) {
+        if (host.indexOf(':') >= 0) return true;
+        if (!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) return false;
+        for (String octet : host.split("\\.")) {
+            if (Integer.parseInt(octet) > 255) return false;
+        }
+        return true;
+    }
+
+    static boolean canUseAutomaticDoh(String host) {
+        if (isIpLiteral(host)) return false;
+        String domain = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        int dot = domain.lastIndexOf('.');
+        if (dot < 0 || domain.equals("home.arpa") || domain.endsWith(".home.arpa")) return false;
+        return switch (domain.substring(dot + 1)) {
+            case "local", "localhost", "lan", "internal", "test", "invalid", "example", "onion" -> false;
+            default -> true;
+        };
+    }
+
     private static IllegalArgumentException invalid() { return new IllegalArgumentException("proxy endpoint"); }
 
     @Override public String toString() { return "ProxyEndpoint"; }

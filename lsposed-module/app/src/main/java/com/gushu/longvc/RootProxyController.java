@@ -37,15 +37,17 @@ final class RootProxyController {
     static long submissionGeneration() { return GENERATION.get(); }
 
     String start(ProxyProfile profile, String url, boolean monitor, long generation) throws Exception {
-        byte[] config = (url + "\n" + (url.isEmpty() ? "" : profile.config(false)) + "\n"
-                + profile.config(true)).getBytes(StandardCharsets.UTF_8);
         synchronized (LIFECYCLE) {
             if (stopping || generation != GENERATION.get()) return "cancelled";
             String controller = install();
             String fence = readFence();
             if (fence == null) return "unknown";
             if (stopping || generation != GENERATION.get()) return "cancelled";
-            String result = invoke(controller, "start " + fence + (monitor ? " monitor" : " manual"), config);
+            String result = tryGatewayDns(profile, !url.isEmpty(), generation, resolver -> {
+                byte[] config = (url + "\n" + (url.isEmpty() ? "" : profile.config(false, resolver)) + "\n"
+                        + profile.config(true, resolver)).getBytes(StandardCharsets.UTF_8);
+                return invoke(controller, "start " + fence + (monitor ? " monitor" : " manual"), config);
+            });
             if ("timeout".equals(result) || "unknown".equals(result)) {
                 return switch (stop()) {
                     case "stopped" -> "start_recovered";
@@ -88,13 +90,29 @@ final class RootProxyController {
     }
 
     String test(ProxyProfile profile, String url, long generation) throws Exception {
-        byte[] payload = (url + "\n" + profile.config(false)).getBytes(StandardCharsets.UTF_8);
         synchronized (LIFECYCLE) {
             if (stopping || generation != GENERATION.get()) return "cancelled";
-            install();
-            return withFence("test", payload, generation);
+            String controller = install();
+            String fence = readFence();
+            if (fence == null) return "unknown";
+            return tryGatewayDns(profile, true, generation, resolver -> invoke(controller, "test " + fence,
+                    (url + "\n" + profile.config(false, resolver)).getBytes(StandardCharsets.UTF_8)));
         }
     }
+
+    private String tryGatewayDns(ProxyProfile profile, boolean probe, long generation, DnsAttempt attempt) throws Exception {
+        ProxyDns[] resolvers = profile.dns.attempts(profile.usesGatewayHostname(), probe && profile.canUseAutomaticDoh());
+        for (int i = 0; i < resolvers.length; i++) {
+            if (stopping || generation != GENERATION.get()) return "cancelled";
+            ProxyDns resolver = resolvers[i];
+            String result = attempt.run(resolver);
+            if (i == resolvers.length - 1 || !resolver.retryable(result)) return resolver.identifySuccess(result);
+        }
+        return "unknown";
+    }
+
+    @FunctionalInterface
+    private interface DnsAttempt { String run(ProxyDns resolver) throws Exception; }
 
     String verify(String url, long generation) throws Exception {
         synchronized (LIFECYCLE) {
@@ -137,8 +155,11 @@ final class RootProxyController {
         String path = DIR + "/controller-" + sha + ".sh";
         String command = TRUSTED + " || exit 1; "
                 + verify(path, sha) + " || exit 1; exec sh " + path + " " + action;
-        return input == null ? shell.execute(command, 20)
-                : shell.stream(command, new ByteArrayInputStream(input), action.startsWith("start ") ? 58 : 24);
+        if (input == null) return shell.execute(command, 20);
+        int seconds = 24;
+        if (action.startsWith("start ")) seconds = 58;
+        else if (action.startsWith("verify ")) seconds = 34;
+        return shell.stream(command, new ByteArrayInputStream(input), seconds);
     }
 
     private static String resultCode(RootShell.Result result) {

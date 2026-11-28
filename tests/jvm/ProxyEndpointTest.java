@@ -1,5 +1,7 @@
 package com.gushu.longvc;
 
+import java.util.Arrays;
+
 public final class ProxyEndpointTest {
     public static void main(String[] args) {
         check("gateway.example:1080:account-01:literal+secret:tail", "", "gateway.example", 1080,
@@ -20,6 +22,24 @@ public final class ProxyEndpointTest {
                 require(!expected.toString().contains(invalid), "Parse error exposed the full input");
             }
         }
+        require(ProxyEndpoint.isIpLiteral("127.0.0.1") && ProxyEndpoint.isIpLiteral("2001:db8::1"),
+                "IP literals must bypass gateway DNS");
+        require(!ProxyEndpoint.isIpLiteral("1.2.3.999") && !ProxyEndpoint.isIpLiteral("test.example"),
+                "An invalid IPv4 address or a domain must be treated as a hostname");
+        require(ProxyEndpoint.canUseAutomaticDoh("proxy.example.com.")
+                && !ProxyEndpoint.canUseAutomaticDoh("gateway.local.")
+                && !ProxyEndpoint.canUseAutomaticDoh("gateway.home.arpa")
+                && !ProxyEndpoint.canUseAutomaticDoh("gateway"), "Local names must not be sent to automatic public DNS");
+        require(Arrays.equals(ProxyDns.AUTO.attempts(true, true),
+                new ProxyDns[]{ProxyDns.SYSTEM, ProxyDns.CLOUDFLARE, ProxyDns.GOOGLE}), "Resolver order");
+        require(Arrays.equals(ProxyDns.AUTO.attempts(true, false), new ProxyDns[]{ProxyDns.SYSTEM}), "Preflight disabled");
+        require(Arrays.equals(ProxyDns.GOOGLE.attempts(false, true), new ProxyDns[]{ProxyDns.SYSTEM}), "Literal override");
+        require(ProxyDns.SYSTEM.retryable("dns_failed") && !ProxyDns.SYSTEM.retryable("probe_timeout")
+                && ProxyDns.CLOUDFLARE.retryable("probe_timeout") && !ProxyDns.CLOUDFLARE.retryable("timeout")
+                && !ProxyDns.CLOUDFLARE.retryable("auth_failed") && !ProxyDns.CLOUDFLARE.retryable("tls_failed"),
+                "Fallback must not hide upstream errors or retry an uncertain mutation");
+        require("verified_google".equals(ProxyDns.GOOGLE.identifySuccess("verified"))
+                && "routed".equals(ProxyDns.GOOGLE.identifySuccess("routed")), "Resolver result must reflect verification");
     }
 
     private static void check(String text, String scheme, String host, int port, String user, String password) {

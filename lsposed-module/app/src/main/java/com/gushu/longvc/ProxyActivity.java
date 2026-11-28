@@ -40,6 +40,7 @@ import java.net.Proxy;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.util.Date;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Callable;
@@ -50,10 +51,12 @@ import javax.net.ssl.SSLException;
 public final class ProxyActivity extends Activity {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private RootProxyController controller;
+    private ProxyProfileStore profileStore;
     private LinearLayout fields;
     private TextView routeStatus;
     private TextView result;
     private Spinner protocols;
+    private Spinner dnsResolver;
     private EditText host;
     private EditText port;
     private EditText user;
@@ -70,6 +73,10 @@ public final class ProxyActivity extends Activity {
     private Button test;
     private Button verify;
     private Button appTest;
+    private Button save;
+    private Button forget;
+    private boolean hasSavedProfile;
+    private boolean restoringProfile;
     private boolean busy;
     private boolean stopping;
     private boolean importingEndpoint;
@@ -77,7 +84,7 @@ public final class ProxyActivity extends Activity {
     private ConnectivityManager connectivity;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refreshNetwork = () -> {
-        if (!busy) checkStatus();
+        if (!busy && !restoringProfile) checkStatus();
     };
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) { networkChanged(); }
@@ -96,7 +103,7 @@ public final class ProxyActivity extends Activity {
         super.onStart();
         connectivity = getSystemService(ConnectivityManager.class);
         if (connectivity != null) connectivity.registerDefaultNetworkCallback(networkCallback, main);
-        if (!busy) checkStatus();
+        if (!busy && !restoringProfile) checkStatus();
     }
 
     @Override
@@ -120,6 +127,7 @@ public final class ProxyActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         controller = new RootProxyController(this);
+        profileStore = new ProxyProfileStore(getApplicationContext());
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         ScrollView page = new ScrollView(this);
@@ -153,6 +161,7 @@ public final class ProxyActivity extends Activity {
         routeStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         protocols = new Spinner(this);
         protocols.setId(R.id.proxy_protocol_field);
+        protocols.setSaveEnabled(false);
         protocols.setMinimumHeight(dp(48));
         TextView protocolLabel = label(R.string.proxy_protocol);
         protocolLabel.setLabelFor(protocols.getId());
@@ -171,19 +180,30 @@ public final class ProxyActivity extends Activity {
         password = input(passwordLabel, R.id.proxy_password_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         sniLabel = label(R.string.proxy_sni);
         sni = input(sniLabel, R.id.proxy_sni_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        TextView dnsLabel = label(R.string.proxy_gateway_dns);
+        dnsResolver = new Spinner(this);
+        dnsResolver.setId(R.id.proxy_gateway_dns_field);
+        dnsResolver.setSaveEnabled(false);
+        dnsResolver.setMinimumHeight(dp(48));
+        dnsLabel.setLabelFor(dnsResolver.getId());
+        ArrayAdapter<CharSequence> resolvers = ArrayAdapter.createFromResource(this, R.array.proxy_dns_modes,
+                android.R.layout.simple_spinner_item);
+        resolvers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        dnsResolver.setAdapter(resolvers);
+        fields.addView(dnsResolver);
         url = field(R.string.proxy_url, R.id.proxy_url_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        url.setText(ProxyProfile.DEFAULT_TEST_URL);
         monitor = new CheckBox(this);
         monitor.setText(R.string.proxy_monitor);
         monitor.setMinHeight(dp(48));
         fields.addView(monitor);
-        for (EditText sensitive : new EditText[]{host, user, password}) {
-            sensitive.setSaveEnabled(false);
+        for (EditText input : new EditText[]{host, port, user, password, sni, url}) input.setSaveEnabled(false);
+        for (EditText sensitive : new EditText[]{host, user, password, url}) {
             sensitive.setImeOptions(sensitive.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 sensitive.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
             }
         }
-        url.setSaveEnabled(false);
         protocols.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
@@ -199,14 +219,82 @@ public final class ProxyActivity extends Activity {
         verify = button(R.string.proxy_verify, this::verify);
         appTest = button(R.string.proxy_app_test, this::testAppNetwork);
         start = button(R.string.proxy_start, this::confirmStart);
+        save = button(R.string.proxy_save_profile, this::saveProfile);
+        forget = button(R.string.proxy_forget_profile, this::forgetProfile);
         fields.addView(test);
         fields.addView(verify);
         fields.addView(appTest);
         fields.addView(start);
+        LinearLayout storageActions = new LinearLayout(this);
+        storageActions.addView(save, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+        storageActions.addView(forget, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+        fields.addView(storageActions);
         refresh = button(R.string.refresh, this::checkStatus);
         stop = button(R.string.proxy_stop, () -> run(controller::stop, false, true));
         actions.addView(refresh, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
         actions.addView(stop, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 2));
+        restoreProfile();
+    }
+
+    private void restoreProfile() {
+        restoringProfile = true;
+        setFormEnabled(false);
+        setButtons(false);
+        WORKER.execute(() -> {
+            ProxyProfileStore.Saved saved = null;
+            boolean unreadable = false;
+            try {
+                saved = profileStore.load();
+            } catch (Exception failure) {
+                unreadable = true;
+            }
+            ProxyProfileStore.Saved loaded = saved;
+            boolean loadFailed = unreadable;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                restoringProfile = false;
+                hasSavedProfile = loaded != null || loadFailed;
+                if (loaded != null) {
+                    applyProfile(loaded.profile());
+                    url.setText(loaded.url());
+                    monitor.setChecked(loaded.monitor());
+                } else if (loadFailed) {
+                    result.setVisibility(View.VISIBLE);
+                    result.setText(R.string.proxy_profile_unreadable);
+                }
+                setFormEnabled(true);
+                setButtons(!busy);
+                if (!busy && connectivity != null) checkStatus();
+            });
+        });
+    }
+
+    private void saveProfile() {
+        ProxyProfile profile = profile();
+        if (profile == null) return;
+        String address = value(url).trim();
+        if (!address.isEmpty() || monitor.isChecked()) address = testAddress();
+        if (address == null) return;
+        ProxyProfileStore.Saved snapshot = new ProxyProfileStore.Saved(profile, address, monitor.isChecked());
+        run(() -> {
+            try {
+                profileStore.save(snapshot);
+                return "profile_saved";
+            } catch (Exception failure) {
+                return "profile_save_failed";
+            }
+        }, false);
+    }
+
+    private void forgetProfile() {
+        run(() -> {
+            try {
+                profileStore.forget();
+                return "profile_forgotten";
+            } catch (Exception failure) {
+                return "profile_forget_failed";
+            }
+        }, false);
     }
 
     private void confirmStart() {
@@ -291,12 +379,16 @@ public final class ProxyActivity extends Activity {
             return new ProxyProfile(protocol, value(host), value(port),
                     user.getVisibility() == View.VISIBLE ? value(user) : "",
                     password.getVisibility() == View.VISIBLE ? value(password) : "",
-                    sni.getVisibility() == View.VISIBLE ? value(sni) : "");
+                    sni.getVisibility() == View.VISIBLE ? value(sni) : "", selectedDns());
         } catch (IllegalArgumentException invalid) {
             result.setVisibility(View.VISIBLE);
             result.setText(R.string.proxy_invalid);
             return null;
         }
+    }
+
+    private ProxyDns selectedDns() {
+        return ProxyDns.values()[dnsResolver.getSelectedItemPosition()];
     }
 
     private void updateProtocolFields(ProxyProfile.Protocol protocol) {
@@ -316,24 +408,29 @@ public final class ProxyActivity extends Activity {
             case "https" -> ProxyProfile.Protocol.HTTPS;
             default -> ProxyProfile.Protocol.values()[protocols.getSelectedItemPosition()];
         };
-        String portText = Integer.toString(endpoint.port());
         // Validate the complete update before touching any field.
-        new ProxyProfile(protocol, endpoint.host(), portText, endpoint.user(), endpoint.password(), "");
+        ProxyProfile profile = new ProxyProfile(protocol, endpoint.host(), Integer.toString(endpoint.port()),
+                endpoint.user(), endpoint.password(), "", selectedDns());
+        applyProfile(profile);
+        return true;
+    }
+
+    private void applyProfile(ProxyProfile profile) {
         importingEndpoint = true;
         try {
-            protocols.setSelection(protocol.ordinal());
-            updateProtocolFields(protocol);
-            host.setText(endpoint.host());
+            protocols.setSelection(profile.protocol().ordinal());
+            updateProtocolFields(profile.protocol());
+            dnsResolver.setSelection(profile.dns.ordinal());
+            host.setText(profile.server());
             host.setSelection(host.length());
             host.setError(null);
-            port.setText(portText);
-            user.setText(endpoint.user());
-            password.setText(endpoint.password());
-            sni.setText("");
+            port.setText(String.format(Locale.ROOT, "%d", profile.port()));
+            user.setText(profile.user());
+            password.setText(profile.secret());
+            sni.setText(profile.certificateName());
         } finally {
             importingEndpoint = false;
         }
-        return true;
     }
 
     private void watchHostInput() {
@@ -416,6 +513,8 @@ public final class ProxyActivity extends Activity {
                 if (isDestroyed() || isFinishing() || id != operationId) return;
                 busy = false;
                 stopping = false;
+                if ("profile_saved".equals(status)) hasSavedProfile = true;
+                if ("profile_forgotten".equals(status)) hasSavedProfile = false;
                 setButtons(true);
                 if ("response".equals(status)) target.setText(getString(R.string.proxy_response, elapsed));
                 else {
@@ -444,6 +543,10 @@ public final class ProxyActivity extends Activity {
         return switch (status) {
             case "routed" -> R.string.proxy_routed;
             case "verified" -> R.string.proxy_verified;
+            case "response_cloudflare" -> R.string.proxy_response_cloudflare;
+            case "response_google" -> R.string.proxy_response_google;
+            case "verified_cloudflare" -> R.string.proxy_verified_cloudflare;
+            case "verified_google" -> R.string.proxy_verified_google;
             case "healthy" -> R.string.proxy_healthy;
             case "health_conflict" -> R.string.proxy_health_conflict;
             case "health_conflict_unknown" -> R.string.proxy_health_conflict_unknown;
@@ -466,7 +569,7 @@ public final class ProxyActivity extends Activity {
             case "conflict_unknown" -> R.string.proxy_conflict_unknown;
             case "cancelled" -> R.string.proxy_cancelled;
             case "start_recovered" -> R.string.proxy_start_recovered;
-            case "timeout" -> R.string.proxy_timeout;
+            case "timeout", "probe_timeout" -> R.string.proxy_timeout;
             case "connection_failed" -> R.string.proxy_connection_failed;
             case "invalid_configuration" -> R.string.proxy_invalid;
             case "auth_failed" -> R.string.proxy_auth_failed;
@@ -476,13 +579,25 @@ public final class ProxyActivity extends Activity {
             case "start_failed" -> R.string.proxy_start_failed;
             case "permission_failed" -> R.string.proxy_permission_failed;
             case "recovery_unverified" -> R.string.proxy_failed;
+            case "profile_saved" -> R.string.proxy_profile_saved;
+            case "profile_forgotten" -> R.string.proxy_profile_forgotten;
+            case "profile_save_failed" -> R.string.proxy_profile_save_failed;
+            case "profile_forget_failed" -> R.string.proxy_profile_forget_failed;
             default -> R.string.proxy_unknown;
         };
     }
 
     private void setButtons(boolean enabled) {
-        for (Button button : new Button[]{start, refresh, test, verify, appTest}) button.setEnabled(enabled);
+        boolean ready = enabled && !restoringProfile;
+        for (Button button : new Button[]{start, refresh, test, verify, appTest, save}) button.setEnabled(ready);
+        forget.setEnabled(ready && hasSavedProfile);
         stop.setEnabled(!stopping);
+    }
+
+    private void setFormEnabled(boolean enabled) {
+        for (View view : new View[]{protocols, host, port, user, password, sni, dnsResolver, url, monitor}) {
+            view.setEnabled(enabled);
+        }
     }
 
     private EditText field(int text, int id, int type) {

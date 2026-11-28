@@ -46,7 +46,8 @@ jobs:
           src=lsposed-module/app/src/main/java/com/gushu/longvc
           out=$(mktemp -d)
           javac -d "$out" "$src/RootOperations.java" "$src/StudioOperations.java" "$src/RuntimeState.java" \
-            "$src/RootShell.java" "$src/ProxyEndpoint.java" tests/jvm/RootLifecycleTest.java tests/jvm/ProxyEndpointTest.java
+            "$src/RootShell.java" "$src/ProxyEndpoint.java" "$src/ProxyDns.java" \
+            tests/jvm/RootLifecycleTest.java tests/jvm/ProxyEndpointTest.java
           java -cp "$out" com.gushu.longvc.RootLifecycleTest
           java -cp "$out" com.gushu.longvc.ProxyEndpointTest
       - name: Shared-memory and media geometry tests

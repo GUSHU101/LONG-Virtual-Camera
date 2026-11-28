@@ -337,10 +337,10 @@ fetch() {
     else
         result=$?
         case "$result:$diagnostic" in
-            124:*|143:*) reason=timeout ;;
+            124:*|143:*) reason=probe_timeout ;;
             *x509:*|*'certificate verify'*) reason=tls_failed ;;
             *'authentication failed'*|*'status code 407'*|*'invalid credentials'*) reason=auth_failed ;;
-            *'no such host'*|*'lookup '*|*'resolve domain'*) reason=dns_failed ;;
+            *'no such host'*|*'lookup '*|*'resolve domain'*|*'DNS query'*|*'name resolution'*) reason=dns_failed ;;
             *) reason=connection_failed ;;
         esac
         return 1
@@ -384,6 +384,11 @@ check_config() {
 
 tun_probe() {
     printf '%s\n' '{"log":{"disabled":true},"dns":{"servers":[{"type":"local","tag":"system"}]},"route":{"default_domain_resolver":"system"},"outbounds":[{"type":"direct","tag":"tun-check","bind_interface":"lvcproxy0"}]}' > "$probe"
+    if fetch "$probe" tun-check "$1"; then return 0; fi
+    [ "$reason" = dns_failed ] || return 1
+    # A network with broken system DNS can still resolve the test target through
+    # the active TUN. The HTTPS resolver also dials through that interface.
+    printf '%s\n' '{"log":{"disabled":true},"dns":{"servers":[{"type":"https","tag":"probe-dns","server":"1.1.1.1","path":"/dns-query","detour":"tun-check","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}]},"route":{"default_domain_resolver":"probe-dns"},"outbounds":[{"type":"direct","tag":"tun-check","bind_interface":"lvcproxy0"}]}' > "$probe"
     fetch "$probe" tun-check "$1"
 }
 

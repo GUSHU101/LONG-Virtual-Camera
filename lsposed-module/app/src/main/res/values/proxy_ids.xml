@@ -1,5 +1,6 @@
 <resources>
     <item name="proxy_protocol_field" type="id" />
+    <item name="proxy_gateway_dns_field" type="id" />
     <item name="proxy_host_field" type="id" />
     <item name="proxy_port_field" type="id" />
     <item name="proxy_user_field" type="id" />
