@@ -263,11 +263,16 @@ cancelled() { [ "$(fence)" != "$operation_fence" ]; }
 probe_with_cancellation() {
     # A bounded fetch subprocess may finish after cancellation, but it owns no TUN
     # or policy rules. The coordinator can release the lifecycle lock immediately.
-    ( if "$@"; then echo response; else echo "$reason"; fi ) > "$probe.result" 9>&- &
+    (
+        # Close inside the subprocess. mksh can otherwise preserve a copy of
+        # the descriptor while applying temporary redirections to a group.
+        exec 9>&-
+        if "$@"; then echo response; else echo "$reason"; fi
+    ) > "$probe.result" &
     probe_pid=$!
     while kill -0 "$probe_pid" 2>/dev/null; do
         if cancelled; then
-            kill -TERM "$probe_pid" 2>/dev/null || true
+            kill -KILL "$probe_pid" 2>/dev/null || true
             reason=cancelled
             return 1
         fi
