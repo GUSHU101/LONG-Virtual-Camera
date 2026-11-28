@@ -41,7 +41,7 @@ def verify(apk: Path) -> None:
         proxy = "assets/proxy/arm64-v8a/"
         files = sorted(name.removeprefix(proxy) for name in archive.namelist()
                        if name.startswith(proxy) and not name.endswith("/"))
-        if files != ["LICENSE", "SOURCE", "longvc-proxy.sh", "route-check.awk", "sing-box", "sing-box.sha256"]:
+        if files != ["LICENSE", "SOURCE", "longvc-proxy.sh", "sing-box", "sing-box.sha256"]:
             raise ValueError("APK proxy payload has missing, duplicate or unexpected files")
         core = archive.read(proxy + "sing-box")
         if core[:6] != b"\x7fELF\x02\x01" or core[18:20] != b"\xb7\x00":
@@ -51,9 +51,8 @@ def verify(apk: Path) -> None:
         launcher = archive.read(proxy + "longvc-proxy.sh")
         if not launcher.startswith(b"#!/system/bin/sh\n") or b"\r" in launcher:
             raise ValueError("Proxy controller script must use LF line endings")
-        checker = archive.read(proxy + "route-check.awk")
-        if not checker or b"\r" in checker:
-            raise ValueError("Route checker must use LF line endings")
+        if b"# LONGVC_ROUTE_CHECKER" in launcher or b"function cover(bits," not in launcher:
+            raise ValueError("Proxy controller is missing its embedded route checker")
         if b"GNU GENERAL PUBLIC LICENSE" not in archive.read(proxy + "LICENSE"):
             raise ValueError("Missing sing-box license")
         if b"https://github.com/SagerNet/sing-box/tree/" not in archive.read(proxy + "SOURCE"):

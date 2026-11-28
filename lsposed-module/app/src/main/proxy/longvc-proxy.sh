@@ -11,6 +11,7 @@ ROUTES=routes.sha256
 OWNED4=owned.4
 OWNED6=owned.6
 READY=session.ready
+MODE=session.managed
 FENCE=stop.epoch
 HEALTH_URL=health.url
 HEALTH=health.state
@@ -21,6 +22,13 @@ RULE_END=8860
 CONFIG=active.json
 
 fail() { printf 'proxy=%s\n' "$1"; exit 1; }
+
+network() { timeout -k 0.2 0.8 "$@"; }
+route_awk() {
+    network awk -f /proc/self/fd/3 "$@" 3<<'LONGVC_AWK'
+# LONGVC_ROUTE_CHECKER
+LONGVC_AWK
+}
 
 start_ticks() {
     sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{ if ($1 != "Z") print $20 }'
@@ -52,7 +60,7 @@ running() {
 }
 
 read_table() {
-    if routes=$(ip "$1" route show table "$TABLE" 2>&1); then
+    if routes=$(network ip "$1" route show table "$TABLE" 2>&1); then
         printf '%s' "$routes"
     else
         case "$routes" in *'FIB table does not exist'*) return 0 ;; *) return 1 ;; esac
@@ -60,15 +68,36 @@ read_table() {
 }
 
 read_network() {
-    rules4=$(ip -4 rule show 2>/dev/null) && rules6=$(ip -6 rule show 2>/dev/null) &&
-        routes4=$(read_table -4) && routes6=$(read_table -6) && links=$(ip -o link show 2>/dev/null) &&
+    rules4=$(network ip -4 rule show 2>/dev/null) && rules6=$(network ip -6 rule show 2>/dev/null) &&
+        routes4=$(read_table -4) && routes6=$(read_table -6) && links=$(network ip -o link show 2>/dev/null) &&
         scoped4=$(scoped_rules -4 "$rules4") && scoped6=$(scoped_rules -6 "$rules6")
 }
 
 scoped_rules() {
-    normalized=$(printf '%s\n' "$2" | awk -f route-check.awk -v mode=rules -v family="${1#-}" \
+    normalized=$(printf '%s\n' "$2" | route_awk -v mode=rules -v family="${1#-}" \
         -v first="$RULE_START" -v last="$RULE_END" -v table="$TABLE" -v recovery="${3:-0}") || return 1
     printf '%s\n' "$normalized" | sort
+}
+
+auxiliary_rule() {
+    printf '%s\n' "$1" | grep -E '^[0-9]+: from all oif lvcproxy0 lookup 39761$' || true
+}
+
+one_line() {
+    [ -n "$1" ] && [ "$(printf '%s\n' "$1" | wc -l)" -eq 1 ]
+}
+
+managed_session() {
+    current_session && [ -f "$MODE" ] && [ "$(cat "$MODE")" = "$session" ]
+}
+
+expected_live_rules() {
+    expected_rules "$1"
+    if [ "$1" = -6 ] && managed_session; then
+        auxiliary=$(auxiliary_rule "$2")
+        one_line "$auxiliary" || return 1
+        printf '%s\n' "$auxiliary"
+    fi
 }
 
 # Android rule signatures for the pinned sing-tun build and the module's fixed dual-stack profile.
@@ -108,24 +137,64 @@ route_digest() {
 }
 
 coverage() {
-    printf '%s\n' "$2" | awk -f route-check.awk -v mode=coverage -v family="$1" -v iface="$IFACE" -v excluded="$3"
+    printf '%s\n' "$2" | route_awk -v mode=coverage -v family="$1" -v iface="$IFACE" -v excluded="$3"
+}
+
+route_coverage() {
+    has_link 1 &&
+        prefixes4=$(coverage 4 "$routes4" '10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 224.0.0.0/4 255.255.255.255/32') &&
+        prefixes6=$(coverage 6 "$routes6" 'fc00::/7 fe80::/10 ff00::/8')
 }
 
 route_layout() {
-    read_network && has_link 1 &&
-        [ "$scoped4" = "$(expected_rules -4)" ] && [ "$scoped6" = "$(expected_rules -6)" ] &&
-        prefixes4=$(coverage 4 "$routes4" '10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 224.0.0.0/4 255.255.255.255/32') &&
-        prefixes6=$(coverage 6 "$routes6" 'fc00::/7 fe80::/10 ff00::/8') &&
-        points_to_tun "$(ip -4 route get 198.51.100.1 2>/dev/null)" &&
-        points_to_tun "$(ip -4 route get 203.0.113.1 uid 10000 2>/dev/null)" &&
-        points_to_tun "$(ip -6 route get 2001:db8::1 2>/dev/null)" &&
-        points_to_tun "$(ip -6 route get 2600::1 uid 10000 2>/dev/null)"
+    read_network && route_coverage &&
+        live6=$(expected_live_rules -6 "$scoped6") &&
+        [ "$scoped4" = "$(expected_rules -4)" ] && [ "$scoped6" = "$(printf '%s\n' "$live6" | sort)" ] &&
+        points_to_tun "$(network ip -4 route get 198.51.100.1 2>/dev/null)" &&
+        points_to_tun "$(network ip -4 route get 203.0.113.1 uid 10000 2>/dev/null)" &&
+        points_to_tun "$(network ip -6 route get 2001:db8::1 2>/dev/null)" &&
+        points_to_tun "$(network ip -6 route get 2600::1 uid 10000 2>/dev/null)"
 }
 
 route_ready() {
     current_session && [ -f "$READY" ] && [ "$(cat "$READY")" = "$session" ] &&
-        [ -s "$OWNED4" ] && [ -s "$OWNED6" ] && [ -s "$ROUTES" ] &&
-        route_layout && [ "$(cat "$ROUTES")" = "$(route_digest)" ]
+        [ -s "$OWNED4" ] && [ -s "$OWNED6" ] && [ -s "$ROUTES" ] && route_layout &&
+        [ "$(cat "$OWNED4")" = "$scoped4" ] && [ "$(cat "$OWNED6")" = "$scoped6" ] &&
+        [ "$(cat "$ROUTES")" = "$(route_digest)" ]
+}
+
+policy_overrides() {
+    # Report potentially different routing for specific apps/marks outside the
+    # sampled UIDs. The core's output-interface-only IPv6 rule is local to TUN.
+    printf '%s\n' "$rules4" "$rules6" | awk -v first="$RULE_START" -v iface="$IFACE" -v table="$TABLE" '
+        $1+0 > 0 && $1+0 < first {
+            if (NF==7 && $4=="oif" && $5==iface && $6=="lookup" && $7==table) next
+            suspect=1
+        }
+        END { exit !suspect }
+    '
+}
+
+install_policy_rules() {
+    for family in -4 -6; do
+        rules=$(expected_rules "$family")
+        # Older Android kernels consider the wildcard selector a duplicate if
+        # a source-specific rule of the same priority was inserted first.
+        if [ "$family" = -4 ]; then
+            rules=$(printf '%s\n' "$rules" | awk ' /: not / {print; next} {rest=rest $0 "\n"} END {printf "%s", rest}')
+        fi
+        # Install the jump target before the selectors that reference it.
+        network ip "$family" rule add pref "$RULE_END" nop >/dev/null 2>&1 || return 1
+        while IFS= read -r rule; do
+            priority=${rule%%:*}
+            [ "$priority" != "$RULE_END" ] || continue
+            cancelled && return 1
+            set -- ${rule#*: }
+            network ip "$family" rule add pref "$priority" "$@" >/dev/null 2>&1 || return 1
+        done <<EOF
+$rules
+EOF
+    done
 }
 
 session_context() {
@@ -145,7 +214,17 @@ cleanup_rules() {
     # ip adds these annotations after the TUN and the goto target disappear.
     actual=$(scoped_rules "$family" "$2" 1) || return 1
     expected=$(expected_rules "$family")
-    if [ -s "owned.${family#-}" ] && [ "$(cat "owned.${family#-}")" != "$expected" ]; then return 1; fi
+    if [ -s "owned.${family#-}" ]; then
+        recorded=$(cat "owned.${family#-}") || return 1
+        if [ "$family" = -6 ] && managed_session; then
+            owned_extra=$(auxiliary_rule "$recorded")
+            one_line "$owned_extra" || return 1
+            expected=$(printf '%s\n%s\n' "$expected" "$owned_extra" | sort)
+        fi
+        [ "$recorded" = "$expected" ] || return 1
+    elif [ "$family" = -6 ] && managed_session; then
+        owned_extra=$(auxiliary_rule "$actual")
+    fi
     for priority in 8850 8851 8852 8860; do
         observed=$(printf '%s\n' "$actual" | awk -v key="$priority:" '$1==key')
         [ -n "$observed" ] || continue
@@ -159,13 +238,32 @@ EOF
         [ "$safe" = 1 ] || continue
         [ "$(printf '%s\n' "$observed" | sort -u)" = "$observed" ] || continue
         while IFS= read -r rule; do
+            current=$(network ip "$family" rule show 2>/dev/null) || return 1
+            fresh=$(scoped_rules "$family" "$current" 1) || return 1
+            remaining=$(printf '%s\n' "$fresh" | awk -v key="$priority:" '$1==key')
+            printf '%s\n' "$remaining" | grep -Fqx -- "$rule" || continue
+            if printf '%s\n' "$remaining" | grep -Fvxq -- "$allowed"; then continue; fi
+            [ "$(printf '%s\n' "$remaining" | sort -u)" = "$remaining" ] || continue
             # Split the allowlisted printable representation into ip arguments.
             set -- ${rule#*: }
-            ip "$family" rule del pref "$priority" "$@" >/dev/null 2>&1 || return 1
+            network ip "$family" rule del pref "$priority" "$@" >/dev/null 2>&1 || return 1
         done <<EOF
 $observed
 EOF
     done
+    if [ "$family" = -6 ] && managed_session && [ -n "${owned_extra:-}" ]; then
+        one_line "$owned_extra" || return 1
+        priority=${owned_extra%%:*}
+        case "$priority" in *[!0-9]*|'') return 1 ;; esac
+        if printf '%s\n' "$actual" | grep -Fqx -- "$owned_extra"; then
+            current=$(network ip -6 rule show 2>/dev/null) || return 1
+            fresh=$(scoped_rules -6 "$current" 1) || return 1
+            printf '%s\n' "$fresh" | grep -Fqx -- "$owned_extra" || return 0
+            matches=$(printf '%s\n' "$current" | awk -v p="$priority" '$1+0 == p {count++} END { print count+0 }')
+            [ "$matches" = 1 ] || return 1
+            network ip -6 rule del pref "$priority" oif "$IFACE" lookup "$TABLE" >/dev/null 2>&1 || return 1
+        fi
+    fi
 }
 
 restore_routes() {
@@ -176,24 +274,19 @@ restore_routes() {
         cleanup_rules -4 "$rules4" && cleanup_rules -6 "$rules6" && read_network || return 1
     fi
     if has_routes; then return 1; fi
-    rm -f -- "$STATE" "$SESSION" "$ROUTES" "$CONFIG" "$READY" "$OWNED4" "$OWNED6" "$HEALTH_URL" "$HEALTH" start.owner \
+    rm -f -- "$STATE" "$SESSION" "$ROUTES" "$CONFIG" "$READY" "$MODE" "$OWNED4" "$OWNED6" "$HEALTH_URL" "$HEALTH" start.owner start.epoch \
         "$ROUTES.tmp" "$STATE.tmp" "$READY.tmp" "$OWNED4.tmp" "$OWNED6.tmp" \
-        "$SESSION.tmp" probe.?????? probe.??????.result startup.??????
+        "$SESSION.tmp" "$HEALTH.tmp" probe.?????? probe.??????.result startup.??????
 }
 
 stop_core() {
     if running; then
-        # The pinned core's TERM handler removes all rules in its priority range.
-        # Use it only when the committed journal still matches both rule sets.
+        # Legacy auto-route cores remove an entire priority range on TERM.
         if ! current_session && read_network && has_link; then
             context=$(session_context) || return 1
             printf '%s legacy\n' "$context" > "$SESSION" || return 1
         fi
-        if [ -f "$READY" ] && current_session && [ "$(cat "$READY")" = "$session" ] &&
-            [ -s "$OWNED4" ] && [ -s "$OWNED6" ] &&
-            [ "$(cat "$OWNED4")" = "$(expected_rules -4)" ] &&
-            [ "$(cat "$OWNED6")" = "$(expected_rules -6)" ] && read_network &&
-            [ "$scoped4" = "$(cat "$OWNED4")" ] && [ "$scoped6" = "$(cat "$OWNED6")" ]; then
+        if managed_session; then
             signal_core TERM
             count=0
             while running && [ "$count" -lt 12 ]; do
@@ -217,17 +310,17 @@ signal_core() {
 }
 
 competing_proxy() {
-    tunnels=$(ip tuntap show 2>/dev/null) || return 2
+    tunnels=$(network ip tuntap show 2>/dev/null) || return 2
     if printf '%s\n' "$tunnels" | awk -F ':' -v own="$IFACE" 'NF && $1 != own { foreign=1 } END { exit !foreign }'; then
         return 1
     fi
     for dump in iptables-save ip6tables-save; do
         command -v "$dump" >/dev/null || return 2
-        rules=$(timeout 2 "$dump" 2>/dev/null) || return 2
+        rules=$(network "$dump" 2>/dev/null) || return 2
         if printf '%s\n' "$rules" | grep -Eq ' -j (TPROXY|REDIRECT)( |$)'; then return 1; fi
     done
     if command -v nft >/dev/null; then
-        rules=$(timeout 2 nft list ruleset 2>/dev/null) || return 2
+        rules=$(network nft list ruleset 2>/dev/null) || return 2
         if printf '%s\n' "$rules" | grep -Eq '[[:space:]](tproxy|redirect)([[:space:];]|$)'; then return 1; fi
     elif [ -d /sys/module/nf_tables ]; then
         return 2
@@ -282,62 +375,93 @@ probe_with_cancellation() {
     [ "$reason" = response ]
 }
 
+check_config() {
+    timeout -k 0.2 3 "$BIN" check -c "$CONFIG" >/dev/null 2>&1 || {
+        case "$?" in 124|137|143) reason=config_timeout ;; *) reason=invalid_configuration ;; esac
+        return 1
+    }
+}
+
 tun_probe() {
     printf '%s\n' '{"log":{"disabled":true},"dns":{"servers":[{"type":"local","tag":"system"}]},"route":{"default_domain_resolver":"system"},"outbounds":[{"type":"direct","tag":"tun-check","bind_interface":"lvcproxy0"}]}' > "$probe"
     fetch "$probe" tun-check "$1"
 }
 
 health_state() {
-    if [ -f "$HEALTH" ]; then
-        case "$(cat "$HEALTH")" in
-            healthy) echo proxy=healthy; return ;;
-            health_dns_failed) echo proxy=health_dns_failed; return ;;
-            health_probe_failed) echo proxy=health_probe_failed; return ;;
-            health_conflict) echo proxy=health_conflict; return ;;
-            health_conflict_unknown) echo proxy=health_conflict_unknown; return ;;
+    if [ -f "$HEALTH" ] && IFS=' ' read -r health_code health_time < "$HEALTH"; then
+        case "$health_code" in
+            healthy|health_dns_failed|health_probe_failed|health_conflict|health_conflict_unknown)
+                printf 'proxy=%s\n' "$health_code"
+                case "$health_time" in *[!0-9]*|'') ;; *) printf 'proxy_health_at=%s\n' "$health_time" ;; esac
+                return
+                ;;
         esac
     fi
     echo proxy=routed
 }
 
+record_health() {
+    printf '%s %s\n' "$1" "$(date +%s)" > "$HEALTH.tmp" && mv -f -- "$HEALTH.tmp" "$HEALTH"
+}
+
 [ "$(id -u)" = 0 ] || fail no_root
 action=${1:-}
 if [ "$action" = fence ]; then fence; exit 0; fi
+if [ "$action" = stop ]; then
+    stop_fence=$(cat /proc/sys/kernel/random/uuid) || fail io
+    fence_temp=$(mktemp fence.XXXXXX) || fail io
+    printf '%s\n' "$stop_fence" > "$fence_temp" && mv -f -- "$fence_temp" "$FENCE" || fail io
+fi
+for tool in timeout flock ip awk sort sha256sum; do
+    command -v "$tool" >/dev/null || fail unsupported
+done
 if [ "$action" = watch ]; then
     next_health=0
     health_tick=0
+    recovery_attempt=0
+    delay=3
     while current_session && [ "$session" = "$2" ]; do
-        sleep 3
+        sleep "$delay"
         if [ -f start.owner ] && IFS=' ' read -r owner owner_ticks < start.owner &&
             [ -n "$owner_ticks" ] && [ "$(start_ticks "$owner")" = "$owner_ticks" ]; then continue; fi
         exec 9>session.lock
         if flock -xn 8 8>&9 && current_session && [ "$session" = "$2" ]; then
-            if [ ! -f "$READY" ] || ! running; then
-                if stop_core; then echo crash_recovered > last_recovery; else echo recovery_unverified > last_recovery; fi
-                exit 0
+            requested=0
+            if [ -f start.epoch ] && [ "$(fence)" != "$(cat start.epoch)" ]; then requested=1; fi
+            if [ "$requested" = 1 ] || [ ! -f "$READY" ] || ! running; then
+                if stop_core; then
+                    if [ "$requested" = 1 ]; then rm -f -- last_recovery; else echo crash_recovered > last_recovery; fi
+                    exit 0
+                fi
+                recovery_attempt=$((recovery_attempt + 1))
+                if [ "$recovery_attempt" -ge 5 ]; then echo recovery_unverified > last_recovery; exit 0; fi
+                echo recovery_retrying > last_recovery
+                delay=$((1 << (recovery_attempt - 1)))
+                exec 9>&-
+                continue
             fi
             if [ "$next_health" -eq 0 ]; then
+                operation_fence=$(cat start.epoch 2>/dev/null || fence)
                 network_check=0
                 competing_proxy || network_check=$?
                 if ! route_ready; then
-                    echo route_unverified > "$HEALTH"
+                    record_health route_unverified
                 elif [ "$network_check" -eq 1 ]; then
-                    echo health_conflict > "$HEALTH"
+                    record_health health_conflict
                 elif [ "$network_check" -eq 2 ]; then
-                    echo health_conflict_unknown > "$HEALTH"
+                    record_health health_conflict_unknown
                 elif [ "$health_tick" -eq 0 ] && [ -s "$HEALTH_URL" ]; then
                     url=$(cat "$HEALTH_URL")
-                    operation_fence=$(fence)
                     probe=$(mktemp probe.XXXXXX) || exit 1
                     if probe_with_cancellation tun_probe "$url"; then
-                        echo healthy > "$HEALTH"
+                        record_health healthy
                     elif [ "$reason" = dns_failed ]; then
-                        echo health_dns_failed > "$HEALTH"
+                        record_health health_dns_failed
                     elif [ "$reason" != cancelled ]; then
-                        echo health_probe_failed > "$HEALTH"
+                        record_health health_probe_failed
                     fi
                     rm -f -- "$probe" "$probe.result"
-                elif [ -f "$HEALTH" ] && grep -Eq '^(route_unverified|health_conflict(_unknown)?)$' "$HEALTH"; then
+                elif [ -f "$HEALTH" ] && grep -Eq '^(route_unverified|health_conflict(_unknown)?) ' "$HEALTH"; then
                     rm -f -- "$HEALTH"
                 fi
                 health_tick=$(((health_tick + 1) % 4))
@@ -349,40 +473,44 @@ if [ "$action" = watch ]; then
     exit 0
 fi
 
-if [ "$action" = stop ]; then
-    stop_fence=$(cat /proc/sys/kernel/random/uuid) || fail io
-    fence_temp=$(mktemp fence.XXXXXX) || fail io
-    printf '%s\n' "$stop_fence" > "$fence_temp" && mv -f -- "$fence_temp" "$FENCE" || fail io
+if [ "$action" != status ]; then
+    exec 9>session.lock
+    # Explicit duplication lets Android mksh pass the lock descriptor to Toybox.
+    if [ "$action" = stop ]; then
+        lock_attempt=0
+        until timeout -k 0.2 2 flock -x 8 8>&9; do
+            lock_attempt=$((lock_attempt + 1))
+            [ "$lock_attempt" -lt 3 ] || fail stop_pending
+        done
+    else
+        timeout -k 0.2 6 flock -x 8 8>&9 || fail busy
+    fi
 fi
-exec 9>session.lock
-# Explicit duplication lets Android mksh pass the lock descriptor to Toybox.
-command -v timeout >/dev/null && command -v flock >/dev/null || fail unsupported
-timeout 6 flock -x 8 8>&9 || fail busy
 case "$action" in
     status)
         if running; then
-            if route_ready; then health_state; else echo proxy=route_unverified; fi
+            if route_ready; then
+                if policy_overrides; then echo proxy_policy=partial; fi
+                health_state
+            else
+                echo proxy=route_unverified
+            fi
         else
             read_network || fail route_unavailable
-            if current_session && ! has_link && restore_routes; then
-                echo crash_recovered > last_recovery
-                echo proxy=crash_recovered
-            elif has_routes; then
-                echo proxy=residue
-            elif [ -f last_recovery ] && [ "$(cat last_recovery)" = crash_recovered ]; then
-                echo proxy=crash_recovered
-            else
-                echo proxy=stopped
-            fi
+            recovery=$(cat last_recovery 2>/dev/null || true)
+            case "$recovery" in recovery_retrying|recovery_unverified|crash_recovered) echo "proxy=$recovery"; exit 0 ;; esac
+            if has_routes || current_session; then echo proxy=residue; else echo proxy=stopped; fi
         fi
         ;;
     start)
+        operation_fence=${2:-$(fence)}
+        cancelled && fail cancelled
         running && fail already_running
         [ -c /dev/tun ] && command -v ip >/dev/null || fail unsupported
         read_network || fail route_unavailable
+        cancelled && fail cancelled
         has_routes && fail route_busy
         if competing_proxy; then :; elif [ "$?" -eq 1 ]; then fail competing_proxy; else fail conflict_unknown; fi
-        operation_fence=${2:-$(fence)}
         cancelled && fail cancelled
         IFS= read -r url || fail invalid_configuration
         probe=$(mktemp probe.XXXXXX) || fail io
@@ -390,7 +518,7 @@ case "$action" in
         trap 'rm -f -- "$CONFIG" "$probe" "$probe.result" ${startup:+"$startup"}' EXIT
         IFS= read -r upstream || fail invalid_configuration
         cat > "$CONFIG"
-        "$BIN" check -c "$CONFIG" >/dev/null 2>&1 || fail invalid_configuration
+        probe_with_cancellation check_config || fail "$reason"
         if [ -n "$url" ]; then
             valid_url "$url" || fail invalid_configuration
             printf '%s\n' "$upstream" > "$probe"
@@ -401,6 +529,7 @@ case "$action" in
         rm -f -- "$ROUTES" "$OWNED4" "$OWNED6" "$READY" last_recovery "$HEALTH" "$HEALTH_URL"
         context=$(session_context) || fail io
         token=$(cat /proc/sys/kernel/random/uuid) || fail io
+        printf '%s\n' "$token" > "$MODE" && printf '%s\n' "$operation_fence" > start.epoch || fail io
         printf '%s %s\n' "$context" "$token" > "$SESSION.tmp" && mv -f -- "$SESSION.tmp" "$SESSION" || fail io
         printf '%s %s\n' "$$" "$(start_ticks "$$")" > start.owner || fail io
         startup=$(mktemp startup.XXXXXX) || fail io
@@ -408,9 +537,16 @@ case "$action" in
         nohup "$BIN" run -c "$CONFIG" </dev/null 9>&- >/dev/null 2>"$startup" &
         child=$!
         count=0
+        policy_installed=0
         while [ "$count" -lt 32 ]; do
             if cancelled; then stop_core || fail recovery_unverified; fail cancelled; fi
-            if owned_core "$child" && route_layout; then
+            if [ "$policy_installed" = 0 ] && owned_core "$child" && read_network && route_coverage; then
+                auxiliary=$(auxiliary_rule "$scoped6")
+                [ -z "$scoped4" ] && one_line "$auxiliary" && [ "$scoped6" = "$auxiliary" ] || break
+                install_policy_rules || break
+                policy_installed=1
+            fi
+            if [ "$policy_installed" = 1 ] && owned_core "$child" && route_layout; then
                 ticks=$(start_ticks "$child")
                 [ -n "$ticks" ] || break
                 if ! { printf '%s %s\n' "$child" "$ticks" > "$STATE.tmp" && mv -f -- "$STATE.tmp" "$STATE" &&
@@ -444,6 +580,7 @@ case "$action" in
             startup_failure=permission_failed
         fi
         stop_core || fail recovery_unverified
+        cancelled && fail cancelled
         fail "$startup_failure"
         ;;
     stop)

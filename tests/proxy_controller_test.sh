@@ -7,8 +7,9 @@ mkdir "$root/bin"
 launcher=lsposed-module/app/src/main/proxy/longvc-proxy.sh
 sed -e "s|/data/cr/proxy|$root|g" \
     -e 's|/dev/tun|/dev/null|' \
-    -e "s|^export PATH=.*|export PATH=\"$root/bin:\$PATH\"|" "$launcher" > "$root/control.sh"
-cp lsposed-module/app/src/main/proxy/route-check.awk "$root/route-check.awk"
+    -e "s|^export PATH=.*|export PATH=\"$root/bin:\$PATH\"|" "$launcher" | \
+    sed -e '/# LONGVC_ROUTE_CHECKER/r lsposed-module/app/src/main/proxy/route-check.awk' \
+        -e '/# LONGVC_ROUTE_CHECKER/d' > "$root/control.sh"
 
 cat > "$root/bin/id" <<'SH'
 #!/bin/sh
@@ -19,6 +20,7 @@ cat > "$root/bin/ip" <<'SH'
 case "$*" in
     '-4 rule show')
         [ "${NETWORK:-}" != unavailable ] || exit 13
+        [ ! -f "$FIXTURE/netlink-failed" ] || exit 13
         [ "${NETWORK:-}" != rule ] || echo '8854: from all lookup main'
         [ ! -f "$FIXTURE/rules4" ] || cat "$FIXTURE/rules4"
         ;;
@@ -92,17 +94,29 @@ done
 
 exec 9>"$root/session.lock"
 flock -x 8 8>&9
-[[ $(control status 9>&- || true) == proxy=busy ]]
+[[ $(control status 9>&- || true) == proxy=stopped ]]
+[[ $(control start 9>&- </dev/null || true) == proxy=busy ]]
 exec 9>&-
 [[ $(control status) == proxy=stopped ]]
 
 # Execute real process ownership checks against an isolated, inert executable.
 cat > "$root/fixture.c" <<'C'
 #include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
-    if (argc > 1 && !strcmp(argv[1], "check")) return 0;
+    if (argc > 1 && !strcmp(argv[1], "check")) {
+        if (getenv("STALL_CHECK")) {
+            FILE *flag = fopen("check-stalled", "w");
+            if (flag) fclose(flag);
+            sleep(9);
+        }
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "tools")) {
+        FILE *flag = fopen("fetch-stalled", "w");
+        if (flag) fclose(flag);
         sleep(8);
         return 1;
     }
@@ -164,6 +178,12 @@ sha256sum "$root/digest-input" | cut -d ' ' -f 1 > "$root/routes.sha256"
 [[ $(NETWORK=ready control status) == proxy=route_unverified ]]
 printf '%s\n' test-session > "$root/session.ready"
 [[ $(NETWORK=ready control status) == proxy=routed ]]
+printf 'corrupted\n' > "$root/owned.4"
+[[ $(NETWORK=ready control status) == proxy=route_unverified ]]
+cp "$root/rules4" "$root/owned.4"
+printf '1000: from all uidrange 10275-10275 lookup main\n' >> "$root/rules4"
+[[ $(NETWORK=ready control status) == $'proxy_policy=partial\nproxy=routed' ]]
+sed -i '$d' "$root/rules4"
 [[ $(NETWORK=partial control status) == proxy=route_unverified ]]
 sed -i 's/from 0\.0\.0\.0 iif/from 0.0.0.0\/32 iif/' "$root/rules4"
 [[ $(NETWORK=ready control status) == proxy=routed ]]
@@ -183,11 +203,38 @@ old_fence=$(control fence)
 { printf 'http://192.0.2.1/\n{}\n{}\n'; } | control start "$old_fence" > "$root/start-result" &
 start_task=$!
 for ((i = 0; i < 40; i++)); do
-    compgen -G "$root/probe.*.result" >/dev/null && break
+    [[ -f "$root/fetch-stalled" ]] && break
     sleep 0.05
 done
+[[ -f "$root/fetch-stalled" ]]
 [[ $(control stop) == proxy=stopped ]]
 wait "$start_task" 2>/dev/null || true
 [[ $(cat "$root/start-result") == proxy=cancelled ]]
 [[ $(control start "$old_fence" </dev/null || true) == proxy=cancelled ]]
-echo 'Coverage, equivalent rule formats, proxy conflicts, cancellation and scoped recovery passed'
+old_fence=$(control fence)
+printf '\n\n{}\n' | STALL_CHECK=1 control start "$old_fence" > "$root/check-result" &
+start_task=$!
+for ((i = 0; i < 40; i++)); do
+    [[ -f "$root/check-stalled" ]] && break
+    sleep 0.05
+done
+[[ -f "$root/check-stalled" ]]
+[[ $(control stop) == proxy=stopped ]]
+wait "$start_task" 2>/dev/null || true
+[[ $(cat "$root/check-result") == proxy=cancelled ]]
+
+printf '%s %s retry-session\n' "$(cat /proc/sys/kernel/random/boot_id)" "$(readlink /proc/self/ns/net)" > "$root/session.id"
+printf '%s\n' '8860: from all nop' > "$root/rules4"
+: > "$root/netlink-failed"
+control watch retry-session >/dev/null 2>&1 &
+watcher=$!
+for ((i = 0; i < 80; i++)); do
+    [[ -f "$root/last_recovery" ]] && break
+    sleep 0.05
+done
+[[ $(cat "$root/last_recovery") == recovery_retrying ]]
+rm -f "$root/netlink-failed"
+wait "$watcher"
+[[ $(control status) == proxy=crash_recovered ]]
+[[ ! -s "$root/rules4" ]]
+echo 'Coverage, ownership, conflicts, cancellation and deferred crash recovery passed'

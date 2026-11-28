@@ -27,7 +27,7 @@ if ((developmentStorePath == null) != (developmentStorePassword == null)) {
 }
 def controlScript = layout.projectDirectory.file("src/main/payload/longvc-control.sh")
 def generatedAssetsDir = layout.buildDirectory.dir("generated/payloadAssets").get().asFile
-def generatedProxyAssetsDir = layout.buildDirectory.dir("generated/proxyAssets").get().asFile
+def generatedProxyAssetsDir = layout.buildDirectory.dir("generated/proxyControllerAssets").get().asFile
 def proxyStageScript = rootProject.file("../.github/scripts/stage-proxy-core.py")
 def proxyLauncher = file("src/main/proxy/longvc-proxy.sh")
 def proxyRouteChecker = file("src/main/proxy/route-check.awk")
@@ -42,8 +42,9 @@ tasks.register("prepareProxyAssets") {
         providers.exec {
             commandLine python, proxyStageScript, proxyCache, output
         }.result.get().assertNormalExitValue()
-        new File(output, "longvc-proxy.sh").bytes = proxyLauncher.bytes
-        new File(output, "route-check.awk").bytes = proxyRouteChecker.bytes
+        String launcher = proxyLauncher.getText("UTF-8")
+        String checker = proxyRouteChecker.getText("UTF-8").stripTrailing()
+        new File(output, "longvc-proxy.sh").setText(launcher.replace("# LONGVC_ROUTE_CHECKER", checker), "UTF-8")
     }
 }
 

@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,6 +17,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.text.format.DateFormat;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.AdapterView;
@@ -28,8 +30,17 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
+import java.io.IOException;
+import java.net.Proxy;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.util.Date;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Callable;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLException;
 
 public final class ProxyActivity extends Activity {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
@@ -53,6 +64,7 @@ public final class ProxyActivity extends Activity {
     private Button refresh;
     private Button test;
     private Button verify;
+    private Button appTest;
     private boolean busy;
     private boolean stopping;
     private int operationId;
@@ -64,6 +76,7 @@ public final class ProxyActivity extends Activity {
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) { networkChanged(); }
         @Override public void onLost(Network network) { networkChanged(); }
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) { networkChanged(); }
     };
 
     private void networkChanged() {
@@ -175,9 +188,11 @@ public final class ProxyActivity extends Activity {
         result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         test = button(R.string.proxy_test, this::test);
         verify = button(R.string.proxy_verify, this::verify);
+        appTest = button(R.string.proxy_app_test, this::testAppNetwork);
         start = button(R.string.proxy_start, this::confirmStart);
         fields.addView(test);
         fields.addView(verify);
+        fields.addView(appTest);
         fields.addView(start);
         refresh = button(R.string.refresh, this::checkStatus);
         stop = button(R.string.proxy_stop, () -> run(controller::stop, false, true));
@@ -196,7 +211,10 @@ public final class ProxyActivity extends Activity {
                 .setMessage(address.isEmpty() ? R.string.proxy_confirmation_detail : R.string.proxy_confirmation_test)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.proxy_start,
-                        (dialog, which) -> run(() -> controller.start(profile, address, automaticChecks), false))
+                        (dialog, which) -> {
+                            long generation = RootProxyController.submissionGeneration();
+                            run(() -> controller.start(profile, address, automaticChecks, generation), false);
+                        })
                 .show();
     }
 
@@ -204,16 +222,45 @@ public final class ProxyActivity extends Activity {
         ProxyProfile profile = profile();
         if (profile == null) return;
         String address = testAddress();
-        if (address != null) run(() -> controller.test(profile, address), false);
+        long generation = RootProxyController.submissionGeneration();
+        if (address != null) run(() -> controller.test(profile, address, generation), false);
     }
 
     private void verify() {
         String address = testAddress();
-        if (address != null) run(() -> controller.verify(address), false);
+        long generation = RootProxyController.submissionGeneration();
+        if (address != null) run(() -> controller.verify(address, generation), false);
+    }
+
+    private void testAppNetwork() {
+        String address = testAddress();
+        if (address == null) return;
+        if (!address.startsWith("https://")) {
+            url.setError(getString(R.string.proxy_app_https_required));
+            return;
+        }
+        run(() -> {
+            HttpsURLConnection connection = null;
+            try {
+                connection = (HttpsURLConnection) new URL(address).openConnection(Proxy.NO_PROXY);
+                connection.setConnectTimeout(4000);
+                connection.setReadTimeout(4000);
+                connection.setInstanceFollowRedirects(false);
+                return connection.getResponseCode() >= 100 ? "app_response" : "app_failure";
+            } catch (UnknownHostException dns) {
+                return "app_dns_failed";
+            } catch (SSLException tls) {
+                return "tls_failed";
+            } catch (IOException failure) {
+                return "app_failure";
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }, false);
     }
 
     private void checkStatus() {
-        run(controller::status, true);
+        runObserved(controller::status, true, false);
     }
 
     private String testAddress() {
@@ -247,6 +294,10 @@ public final class ProxyActivity extends Activity {
     }
 
     private void run(ProxyTask task, boolean statusOnly, boolean recovery) {
+        runObserved(() -> new RootProxyController.Observation(task.run(), 0, false), statusOnly, recovery);
+    }
+
+    private void runObserved(Callable<RootProxyController.Observation> task, boolean statusOnly, boolean recovery) {
         if (stopping) return;
         int id = ++operationId;
         stopping = recovery;
@@ -256,28 +307,38 @@ public final class ProxyActivity extends Activity {
         target.setVisibility(View.VISIBLE);
         target.setText(R.string.proxy_working);
         (recovery ? RootProxyController.RECOVERY_WORKER : WORKER).execute(() -> {
-            String code = "unknown";
+            RootProxyController.Observation observed = new RootProxyController.Observation("unknown", 0, false);
             long begin = SystemClock.elapsedRealtime();
             try {
-                code = task.run();
+                observed = task.call();
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } catch (Exception unavailable) {
                 // Root and core output may contain credentials. Use localized codes.
             }
             long elapsed = SystemClock.elapsedRealtime() - begin;
-            String status = code;
+            RootProxyController.Observation observation = observed;
+            String status = observation.code();
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing() || id != operationId) return;
                 busy = false;
                 stopping = false;
                 setButtons(true);
                 if ("response".equals(status)) target.setText(getString(R.string.proxy_response, elapsed));
-                else target.setText(statusText(status));
+                else {
+                    String message = getString(statusText(status));
+                    if (observation.policyLimited()) message += "\n" + getString(R.string.proxy_policy_partial);
+                    if (observation.healthSeconds() > 0) {
+                        String time = DateFormat.getTimeFormat(this).format(new Date(observation.healthSeconds() * 1000L));
+                        message += "\n" + getString(R.string.proxy_health_time, time);
+                    }
+                    target.setText(message);
+                }
                 if (connectivity == null) return;
                 if (!statusOnly) {
                     checkStatus();
                 } else if ("routed".equals(status) || "route_unverified".equals(status)
+                        || "recovery_retrying".equals(status)
                         || "healthy".equals(status) || status.startsWith("health_")) {
                     main.removeCallbacks(refreshNetwork);
                     main.postDelayed(refreshNetwork, 8000);
@@ -296,6 +357,12 @@ public final class ProxyActivity extends Activity {
             case "health_dns_failed" -> R.string.proxy_health_dns_failed;
             case "health_probe_failed" -> R.string.proxy_health_failed;
             case "route_unverified" -> R.string.proxy_route_unverified;
+            case "stop_pending" -> R.string.proxy_stop_pending;
+            case "recovery_retrying" -> R.string.proxy_recovery_retrying;
+            case "config_timeout" -> R.string.proxy_config_timeout;
+            case "app_response" -> R.string.proxy_app_response;
+            case "app_dns_failed" -> R.string.proxy_app_dns_failed;
+            case "app_failure" -> R.string.proxy_app_failure;
             case "stopped" -> R.string.proxy_stopped;
             case "crash_recovered" -> R.string.proxy_crash_recovered;
             case "already_running" -> R.string.proxy_already_running;
@@ -321,7 +388,7 @@ public final class ProxyActivity extends Activity {
     }
 
     private void setButtons(boolean enabled) {
-        for (Button button : new Button[]{start, refresh, test, verify}) button.setEnabled(enabled);
+        for (Button button : new Button[]{start, refresh, test, verify, appTest}) button.setEnabled(enabled);
         stop.setEnabled(!stopping);
     }
 

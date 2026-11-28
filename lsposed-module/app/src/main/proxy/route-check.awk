@@ -94,7 +94,7 @@ mode == "rules" && NF {
     if (recovery) {
         gsub(/ \[detached\]| \[unresolved\]/, "")
     }
-    inverse = ""; source = "all"; input = ""; action = ""; value = ""; valid = 1; source_seen = 0
+    inverse = ""; source = "all"; input = ""; output = ""; action = ""; value = ""; valid = 1; source_seen = 0
     for (i = 2; i <= NF; i++) {
         key = $i
         if (key == "not" && inverse == "") { inverse = "not "; continue }
@@ -102,6 +102,7 @@ mode == "rules" && NF {
         if (i == NF) { valid = 0; break }
         if (key == "from" && !source_seen++) source = $(++i)
         else if (key == "iif" && input == "") input = $(++i)
+        else if (key == "oif" && output == "") output = $(++i)
         else if ((key == "lookup" || key == "table" || key == "goto") && action == "") {
             action = key == "table" ? "lookup" : key
             value = $(++i)
@@ -116,7 +117,7 @@ mode == "rules" && NF {
         else if (network == "1") source = "8000::/1"
     }
     if (!valid || action == "") { $1 = $1; print; next }
-    printf "%d: %sfrom %s%s %s%s\n", priority, inverse, source, (input == "" ? "" : " iif " input), action, (value == "" ? "" : " " value)
+    printf "%d: %sfrom %s%s%s %s%s\n", priority, inverse, source, (input == "" ? "" : " iif " input), (output == "" ? "" : " oif " output), action, (value == "" ? "" : " " value)
 }
 
 END {
