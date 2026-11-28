@@ -134,6 +134,7 @@ public final class ProxyActivity extends Activity {
         layout.addView(page, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
         fields = new LinearLayout(this);
         fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         int inset = dp(16);
         fields.setPadding(inset, inset, inset, inset);
         page.addView(fields);
@@ -199,6 +200,7 @@ public final class ProxyActivity extends Activity {
         fields.addView(monitor);
         for (EditText input : new EditText[]{host, port, user, password, sni, url}) input.setSaveEnabled(false);
         for (EditText sensitive : new EditText[]{host, user, password, url}) {
+            sensitive.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
             sensitive.setImeOptions(sensitive.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 sensitive.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
