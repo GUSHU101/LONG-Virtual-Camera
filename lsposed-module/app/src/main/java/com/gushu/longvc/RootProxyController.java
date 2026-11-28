@@ -16,7 +16,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class RootProxyController {
-    record Observation(String code, long healthSeconds, boolean policyLimited) {}
+    record SpeedSample(long firstByteMillis, long downloadMillis) {
+        double megabitsPerSecond() { return 8_000_000 * 8.0 / (downloadMillis * 1000); }
+    }
+    record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed) {
+        Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null); }
+    }
     static final ExecutorService RECOVERY_WORKER = Executors.newSingleThreadExecutor();
     private static final String DIR = "/data/cr/proxy";
     private static final String ASSETS = "proxy/arm64-v8a/";
@@ -46,8 +51,8 @@ final class RootProxyController {
             String result = tryGatewayDns(profile, !url.isEmpty(), generation, resolver -> {
                 byte[] config = (url + "\n" + (url.isEmpty() ? "" : profile.config(false, resolver)) + "\n"
                         + profile.config(true, resolver)).getBytes(StandardCharsets.UTF_8);
-                return invoke(controller, "start " + fence + (monitor ? " monitor" : " manual"), config);
-            });
+                return new Observation(invoke(controller, "start " + fence + (monitor ? " monitor" : " manual"), config), 0, false);
+            }).code();
             if ("timeout".equals(result) || "unknown".equals(result)) {
                 return switch (stop()) {
                     case "stopped" -> "start_recovered";
@@ -95,24 +100,48 @@ final class RootProxyController {
             String controller = install();
             String fence = readFence();
             if (fence == null) return "unknown";
-            return tryGatewayDns(profile, true, generation, resolver -> invoke(controller, "test " + fence,
-                    (url + "\n" + profile.config(false, resolver)).getBytes(StandardCharsets.UTF_8)));
+            return tryGatewayDns(profile, true, generation, resolver -> new Observation(invoke(controller, "test " + fence,
+                    (url + "\n" + profile.config(false, resolver)).getBytes(StandardCharsets.UTF_8)), 0, false)).code();
         }
     }
 
-    private String tryGatewayDns(ProxyProfile profile, boolean probe, long generation, DnsAttempt attempt) throws Exception {
+    Observation download(ProxyProfile profile, long generation) throws Exception {
+        synchronized (LIFECYCLE) {
+            if (stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
+            String controller = install();
+            String fence = readFence();
+            if (fence == null) return new Observation("unknown", 0, false);
+            return tryGatewayDns(profile, true, generation, resolver -> {
+                RootShell.Result result = invokeResult(controller, "download " + fence,
+                        profile.config(false, resolver).toString().getBytes(StandardCharsets.UTF_8));
+                String status = resultCode(result);
+                if (!"downloaded".equals(status)) return new Observation(status, 0, false);
+                for (String line : result.output.split("\\R")) {
+                    if (line.matches("proxy_speed=[0-9]{1,5}:[1-9][0-9]{0,4}")) {
+                        String[] times = line.substring("proxy_speed=".length()).split(":");
+                        return new Observation(status, 0, false, new SpeedSample(Long.parseLong(times[0]), Long.parseLong(times[1])));
+                    }
+                }
+                return new Observation("download_invalid", 0, false);
+            });
+        }
+    }
+
+    private Observation tryGatewayDns(ProxyProfile profile, boolean probe, long generation, DnsAttempt attempt) throws Exception {
         ProxyDns[] resolvers = profile.dns.attempts(profile.usesGatewayHostname(), probe && profile.canUseAutomaticDoh());
         for (int i = 0; i < resolvers.length; i++) {
-            if (stopping || generation != GENERATION.get()) return "cancelled";
+            if (stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
             ProxyDns resolver = resolvers[i];
-            String result = attempt.run(resolver);
-            if (i == resolvers.length - 1 || !resolver.retryable(result)) return resolver.identifySuccess(result);
+            Observation result = attempt.run(resolver);
+            if (i == resolvers.length - 1 || !resolver.retryable(result.code())) {
+                return new Observation(resolver.identifySuccess(result.code()), 0, false, result.speed());
+            }
         }
-        return "unknown";
+        return new Observation("unknown", 0, false);
     }
 
     @FunctionalInterface
-    private interface DnsAttempt { String run(ProxyDns resolver) throws Exception; }
+    private interface DnsAttempt { Observation run(ProxyDns resolver) throws Exception; }
 
     String verify(String url, long generation) throws Exception {
         synchronized (LIFECYCLE) {
@@ -159,6 +188,7 @@ final class RootProxyController {
         int seconds = 24;
         if (action.startsWith("start ")) seconds = 58;
         else if (action.startsWith("verify ")) seconds = 34;
+        else if (action.startsWith("download ")) seconds = 28;
         return shell.stream(command, new ByteArrayInputStream(input), seconds);
     }
 

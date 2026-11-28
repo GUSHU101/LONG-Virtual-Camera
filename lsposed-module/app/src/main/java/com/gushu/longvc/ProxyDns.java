@@ -28,6 +28,9 @@ enum ProxyDns {
     }
 
     String identifySuccess(String outcome) {
-        return "response".equals(outcome) || "verified".equals(outcome) ? outcome + resultSuffix : outcome;
+        return switch (outcome) {
+            case "response", "verified", "downloaded" -> outcome + resultSuffix;
+            default -> outcome;
+        };
     }
 }

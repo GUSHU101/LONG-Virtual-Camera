@@ -134,7 +134,7 @@
         <item>Hysteria2</item>
     </string-array>
     <string name="proxy_host">上游主机</string>
-    <string name="proxy_host_hint">可直接粘贴完整代理地址</string>
+    <string name="proxy_host_hint">可粘贴完整代理地址</string>
     <string name="proxy_import_invalid">请检查代理地址格式、端口和认证字段。</string>
     <string name="proxy_port">端口</string>
     <string name="proxy_username">用户名（可选）</string>
@@ -143,7 +143,7 @@
     <string name="proxy_sni">TLS 证书名称（可选）</string>
     <string name="proxy_gateway_dns">代理网关域名解析</string>
     <string-array name="proxy_dns_modes">
-        <item>自动（系统优先，失败时使用 HTTPS DNS）</item>
+        <item>自动（系统 DNS 优先）</item>
         <item>仅系统 DNS</item>
         <item>Cloudflare HTTPS DNS</item>
         <item>Google HTTPS DNS</item>
@@ -156,11 +156,23 @@
     <string name="proxy_profile_save_failed">加密配置保存失败。</string>
     <string name="proxy_profile_forget_failed">未能确认已保存的配置已删除。</string>
     <string name="proxy_url">测试链接（HTTP 或 HTTPS）</string>
-    <string name="proxy_start">接管系统流量</string>
-    <string name="proxy_stop">停止代理并验证恢复</string>
-    <string name="proxy_test">通过此上游测试链接</string>
-    <string name="proxy_verify">通过当前 TUN 测试链接</string>
-    <string name="proxy_app_test">用当前 App 测试 HTTPS 链接</string>
+    <string name="proxy_enable">系统代理</string>
+    <string name="proxy_configuration">代理配置</string>
+    <string name="proxy_diagnostics_open">网络诊断 · 展开</string>
+    <string name="proxy_diagnostics_close">网络诊断 · 收起</string>
+    <string name="proxy_speed">测速</string>
+    <string name="proxy_speed_running">正在通过该上游下载 8 MB…</string>
+    <string name="proxy_speed_result">下载 %1$.1f Mbps · 首字节 %2$d ms\n%3$s</string>
+    <string name="proxy_speed_cloudflare">网关解析使用 Cloudflare HTTPS DNS</string>
+    <string name="proxy_speed_google">网关解析使用 Google HTTPS DNS</string>
+    <string name="proxy_speed_system">测试节点为 Cloudflare</string>
+    <string name="proxy_download_invalid">测速节点返回的数据量不正确。可在网络诊断中检查连通性。</string>
+    <string name="proxy_timed_result">%1$s · 总耗时 %2$d ms</string>
+    <string name="proxy_start">开启系统代理</string>
+    <string name="proxy_stop">恢复系统网络</string>
+    <string name="proxy_test">测试上游连通性</string>
+    <string name="proxy_verify">检查系统代理流量</string>
+    <string name="proxy_app_test">检查当前 App 网络</string>
     <string name="proxy_app_https_required">App 网络测试需要 HTTPS 链接。</string>
     <string name="proxy_app_response">当前 App 已收到 HTTPS 响应。此结果适用于当前 App 和本次请求。</string>
     <string name="proxy_app_dns_failed">当前 App 无法解析测试链接的域名。</string>
@@ -170,7 +182,7 @@
     <string name="proxy_confirmation">启用系统透明代理？</string>
     <string name="proxy_confirmation_detail">测试链接为空。继续后只检查系统路由，上游和实际连通性需要单独验证。</string>
     <string name="proxy_confirmation_test">使用此链接验证上游和接管后的 TUN 连通性。TUN 测试失败时会停止代理并检查路由是否恢复。</string>
-    <string name="proxy_idle">点击刷新检查是否正在运行。</string>
+    <string name="proxy_idle">正在读取系统代理状态…</string>
     <string name="proxy_working">正在检查代理…</string>
     <string name="proxy_routed">IPv4、IPv6 路由检查通过。网站连通性以测试结果为准。</string>
     <string name="proxy_verified">本次测试链接已通过系统 TUN 收到响应。</string>
@@ -190,7 +202,7 @@
     <string name="proxy_recovery_retrying">网络尚未恢复，后台正在重试。</string>
     <string name="proxy_config_timeout">核心配置检查超时，未继续启动。</string>
     <string name="proxy_crash_recovered">代理核心异常退出，所占用的路由已恢复。</string>
-    <string name="proxy_stopped">代理已停止，或尚未部署。</string>
+    <string name="proxy_stopped">系统代理已关闭。</string>
     <string name="proxy_unknown">状态未确认，请检查 Root 授权、核心完整性或设备权限。</string>
     <string name="proxy_residue">仍检测到该代理配置使用的接口或路由，请检查系统配置后再启动。</string>
     <string name="proxy_failed">未能建立 Root TUN 或确认系统已恢复。</string>
@@ -205,7 +217,7 @@
     <string name="proxy_already_running">代理已在运行。更换配置前请先停止。</string>
     <string name="proxy_invalid">请检查协议、服务器、端口和认证信息。</string>
     <string name="proxy_url_invalid">请输入不含用户名和密码的 HTTP 或 HTTPS 链接。</string>
-    <string name="proxy_response">经所选代理收到网站响应 · 测试总耗时 %1$d ms</string>
+    <string name="proxy_response">经所选代理收到网站响应</string>
     <string name="proxy_timeout">测试或 Root 操作超时。</string>
     <string name="proxy_connection_failed">通过所选上游访问失败。请核对地址、认证或 TLS 证书。</string>
     <string name="proxy_auth_failed">上游拒绝认证。请检查账号和密码。</string>

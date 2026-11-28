@@ -330,20 +330,52 @@ competing_proxy() {
 
 valid_url() { case "$1" in http://*|https://*) return 0 ;; *) return 1 ;; esac; }
 
+fetch_error() {
+    case "$1:$2" in
+        124:*|137:*|143:*) reason=probe_timeout ;;
+        *x509:*|*'certificate verify'*) reason=tls_failed ;;
+        *'authentication failed'*|*'status code 407'*|*'invalid credentials'*) reason=auth_failed ;;
+        *'no such host'*|*'lookup '*|*'resolve domain'*|*'DNS query'*|*'name resolution'*) reason=dns_failed ;;
+        *) reason=connection_failed ;;
+    esac
+    return 1
+}
+
 fetch() {
     # Only the fixed diagnostic code leaves this process. Discard response bodies.
     if diagnostic=$(timeout 10 "$BIN" tools fetch -c "$1" -o "$2" -- "$3" 2>&1 >/dev/null); then
         return 0
     else
-        result=$?
-        case "$result:$diagnostic" in
-            124:*|143:*) reason=probe_timeout ;;
-            *x509:*|*'certificate verify'*) reason=tls_failed ;;
-            *'authentication failed'*|*'status code 407'*|*'invalid credentials'*) reason=auth_failed ;;
-            *'no such host'*|*'lookup '*|*'resolve domain'*|*'DNS query'*|*'name resolution'*) reason=dns_failed ;;
-            *) reason=connection_failed ;;
-        esac
+        fetch_error "$?" "$diagnostic"
+    fi
+}
+
+monotonic_ms() { awk '{ split($1, t, "."); printf "%.0f\n", t[1]*1000 + t[2]*10 }' /proc/uptime; }
+
+download_probe() {
+    sample=8000000
+    address="https://speed.cloudflare.com/__down?bytes=$sample"
+    begin=$(monotonic_ms)
+    (
+        set -o pipefail
+        timeout -k 0.2 15 "$BIN" tools fetch -c "$probe" -o upstream -- "$address" 2> "$probe.error" |
+            {
+                dd bs=1 count=1 2>/dev/null
+                monotonic_ms >&7
+                head -c "$sample"
+            } 7> "$probe.first" | wc -c > "$probe.bytes"
+    )
+    result=$?
+    end=$(monotonic_ms)
+    read -r bytes < "$probe.bytes" || bytes=0
+    read -r first < "$probe.first" || first=0
+    if [ "$bytes" = "$sample" ] && [ "$result" -eq 0 ] && [ "$first" -ge "$begin" ] && [ "$end" -gt "$first" ]; then
+        printf '%s:%s\n' "$((first - begin))" "$((end - first))" > "$probe.ms"
+    elif [ "$result" -eq 0 ] || [ "$bytes" = "$((sample + 1))" ]; then
+        reason=download_invalid
         return 1
+    else
+        fetch_error "$result" "$(cat "$probe.error")"
     fi
 }
 
@@ -593,10 +625,12 @@ case "$action" in
         rm -f -- last_recovery
         echo proxy=stopped
         ;;
-    test|verify)
-        IFS= read -r url && valid_url "$url" || fail invalid_configuration
+    test|verify|download)
+        if [ "$action" != download ]; then
+            IFS= read -r url && valid_url "$url" || fail invalid_configuration
+        fi
         probe=$(mktemp probe.XXXXXX) || fail io
-        trap 'rm -f -- "$probe" "$probe.result"' EXIT
+        trap 'rm -f -- "$probe" "$probe.result" "$probe.bytes" "$probe.error" "$probe.first" "$probe.ms"' EXIT
         operation_fence=${2:-$(fence)}
         cancelled && fail cancelled
         if [ "$action" = verify ]; then
@@ -606,6 +640,12 @@ case "$action" in
                 fail tun_probe_failed
             fi
             echo proxy=verified
+        elif [ "$action" = download ]; then
+            cat > "$probe"
+            probe_with_cancellation download_probe || fail "$reason"
+            cancelled && fail cancelled
+            printf 'proxy_speed=%s\n' "$(cat "$probe.ms")"
+            echo proxy=downloaded
         else
             cat > "$probe"
             probe_with_cancellation fetch "$probe" upstream "$url" || fail "$reason"

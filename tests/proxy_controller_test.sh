@@ -115,6 +115,24 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "tools")) {
+        const char *sample = getenv("SPEED_CASE");
+        if (sample && !strcmp(argv[argc - 1], "https://speed.cloudflare.com/__down?bytes=8000000")) {
+            if (!strcmp(sample, "denied")) {
+                fputs("authentication failed\n", stderr);
+                return 1;
+            }
+            size_t size = !strcmp(sample, "short") ? 1024 : !strcmp(sample, "long") ? 8000001 : 8000000;
+            static const char body[8192];
+            putchar(0);
+            fflush(stdout);
+            usleep(50000);
+            for (size_t left = size - 1; left > 0;) {
+                size_t count = left < sizeof(body) ? left : sizeof(body);
+                if (fwrite(body, 1, count, stdout) != count) return 1;
+                left -= count;
+            }
+            return 0;
+        }
         FILE *flag = fopen("fetch-stalled", "w");
         if (flag) fclose(flag);
         sleep(8);
@@ -124,6 +142,12 @@ int main(int argc, char **argv) {
 }
 C
 cc "$root/fixture.c" -o "$root/sing-box"
+speed_result=$(printf '{}' | SPEED_CASE=full control download)
+[[ $speed_result =~ ^proxy_speed=[0-9]+:[1-9][0-9]*$'\n'proxy=downloaded$ ]]
+[[ $(printf '{}' | SPEED_CASE=short control download || true) == proxy=download_invalid ]]
+[[ $(printf '{}' | SPEED_CASE=long control download || true) == proxy=download_invalid ]]
+[[ $(printf '{}' | SPEED_CASE=denied control download || true) == proxy=auth_failed ]]
+[[ $(control status) == proxy=stopped ]]
 "$root/sing-box" run -c active.json &
 fixture_pid=$!
 for ((i = 0; i < 20; i++)); do

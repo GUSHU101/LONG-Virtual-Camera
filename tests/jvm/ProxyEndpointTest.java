@@ -39,6 +39,7 @@ public final class ProxyEndpointTest {
                 && !ProxyDns.CLOUDFLARE.retryable("auth_failed") && !ProxyDns.CLOUDFLARE.retryable("tls_failed"),
                 "Fallback must not hide upstream errors or retry an uncertain mutation");
         require("verified_google".equals(ProxyDns.GOOGLE.identifySuccess("verified"))
+                && "downloaded_cloudflare".equals(ProxyDns.CLOUDFLARE.identifySuccess("downloaded"))
                 && "routed".equals(ProxyDns.GOOGLE.identifySuccess("routed")), "Resolver result must reflect verification");
     }
 
