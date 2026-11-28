@@ -18,6 +18,7 @@ final class RootProxyController {
     private static final String SCRIPT = "longvc-proxy.sh";
     private static final String BINARY = "sing-box";
     private static final String TRUSTED = RootShell.TRUSTED_STORAGE + "trusted_dir /data/cr && trusted_dir " + DIR;
+    private static final Object LIFECYCLE = new Object();
     private final Context context;
     private final RootShell shell = new RootShell();
 
@@ -25,33 +26,48 @@ final class RootProxyController {
         this.context = context.getApplicationContext();
     }
 
-    String start(ProxyProfile profile) throws Exception {
-        byte[] config = profile.config(true).toString().getBytes(StandardCharsets.UTF_8);
-        install();
-        return invoke("start", config);
+    String start(ProxyProfile profile, String url) throws Exception {
+        byte[] config = (url + "\n" + (url.isEmpty() ? "" : profile.config(false)) + "\n"
+                + profile.config(true)).getBytes(StandardCharsets.UTF_8);
+        synchronized (LIFECYCLE) {
+            install();
+            return invoke("start", config);
+        }
     }
 
     String stop() throws Exception {
-        return inspect("stop");
+        synchronized (LIFECYCLE) {
+            return inspect("stop", null);
+        }
     }
 
     String status() throws Exception {
-        return inspect("status");
+        synchronized (LIFECYCLE) {
+            return inspect("status", null);
+        }
     }
 
     String test(ProxyProfile profile, String url) throws Exception {
         byte[] payload = (url + "\n" + profile.config(false)).getBytes(StandardCharsets.UTF_8);
-        install();
-        return invoke("test", payload);
+        synchronized (LIFECYCLE) {
+            install();
+            return invoke("test", payload);
+        }
     }
 
-    private String inspect(String action) throws Exception {
+    String verify(String url) throws Exception {
+        synchronized (LIFECYCLE) {
+            return inspect("verify", (url + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private String inspect(String action, byte[] input) throws Exception {
         RootShell.Result state = shell.execute("if [ ! -e " + DIR + " ] && [ ! -L " + DIR
                 + " ]; then echo proxy=stopped; else " + TRUSTED + "; fi", 12);
         if (!state.ok()) return "unknown";
         if (state.hasLine("proxy=stopped")) return "stopped";
         stage(SCRIPT, scriptDigest());
-        return invoke(action, null);
+        return invoke(action, input);
     }
 
     private String invoke(String action, byte[] input) throws Exception {
@@ -59,8 +75,8 @@ final class RootProxyController {
         String path = DIR + "/" + SCRIPT;
         String command = TRUSTED + " || exit 1; "
                 + verify(path, sha) + " || exit 1; exec sh " + path + " " + action;
-        RootShell.Result result = input == null ? shell.execute(command, 16)
-                : shell.stream(command, new ByteArrayInputStream(input), 24);
+        RootShell.Result result = input == null ? shell.execute(command, 20)
+                : shell.stream(command, new ByteArrayInputStream(input), "start".equals(action) ? 58 : 24);
         if (result.timedOut) return "timeout";
         if (result.outputTruncated || result.streamError != null) return "unknown";
         // The helper prints only structured operation codes. Do not display su or core logs.
@@ -88,7 +104,8 @@ final class RootProxyController {
         String target = DIR + "/" + name;
         if (shell.execute(TRUSTED + " && " + verify(target, expected), 16).ok()) return;
         String temp = DIR + "/.upload-" + UUID.randomUUID();
-        String runningGuard = BINARY.equals(name) ? "[ ! -e " + DIR + "/core.pid ] || exit 1; " : "";
+        String runningGuard = BINARY.equals(name) ? "for executable in /proc/[0-9]*/exe; do "
+                + "[ \"$(readlink \"$executable\" 2>/dev/null)\" != " + target + " ] || exit 1; done; " : "";
         String write = "set -eu; " + TRUSTED + " || exit 1; umask 077; "
                 + "trap 'rm -f -- " + temp + "' EXIT; cat > " + temp + "; " + verify(temp, expected) + " || exit 1"
                 + "; chmod 700 " + temp + "; exec 9>" + DIR + "/session.lock; timeout 6 flock -x 8 8>&9; "

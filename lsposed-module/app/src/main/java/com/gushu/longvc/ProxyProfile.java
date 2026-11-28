@@ -41,7 +41,7 @@ final class ProxyProfile {
         if (this.port < 1 || this.port > 65535) throw new IllegalArgumentException("port");
         this.user = user.trim();
         this.secret = secret;
-        this.serverName = serverName.isBlank() ? server : hostName(serverName);
+        this.serverName = serverName.trim().isEmpty() ? server : hostName(serverName);
         if (secret.length() > 512 || hasControls(secret) || this.user.length() > 255 || hasControls(this.user)) {
             throw new IllegalArgumentException("credentials");
         }

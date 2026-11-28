@@ -9,7 +9,7 @@ import java.util.function.Consumer;
 
 /** Keeps the current operation and its result independently of any screen instance. */
 final class StudioOperations {
-    enum Effect { NONE, VIDEO_IMPORTED, IMAGE_IMPORTED, AUDIO_IMPORTED, OBS_SAVED, OBS_AUDIO_SELECTED }
+    enum Effect { NONE, VIDEO_IMPORTED, IMAGE_IMPORTED, AUDIO_IMPORTED, OBS_SAVED, OBS_AUDIO_SELECTED, STOP_MEDIA }
 
     record Request(String label, Effect effect, String document) {
         Request(String label) {

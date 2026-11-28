@@ -141,7 +141,7 @@ class LsposedModuleContractTests(unittest.TestCase):
             for node in root.findall("uses-permission")
         }
         self.assertEqual(
-            {"android.permission.INTERNET"},
+            {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"},
             permissions,
         )
         application = root.find("application")

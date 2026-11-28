@@ -21,6 +21,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Locale;
@@ -403,9 +404,13 @@ public final class MainActivity extends Activity
                 .setTitle(R.string.stop_confirmation_title)
                 .setMessage(R.string.stop_confirmation_message)
                 .setNegativeButton(android.R.string.cancel, null)
+                .setNeutralButton(R.string.stop_media_only, (dialog, which) -> {
+                    studioPreview.stop();
+                    runEmergencyStop(false);
+                })
                 .setPositiveButton(R.string.confirm_stop, (dialog, which) -> {
                     studioPreview.stop();
-                    runEmergencyStop();
+                    runEmergencyStop(true);
                 })
                 .show();
     }
@@ -478,15 +483,44 @@ public final class MainActivity extends Activity
         }
     }
 
-    private void runEmergencyStop() {
+    private void runEmergencyStop(boolean includeProxy) {
         if (emergencyBusy) return;
         RootController controller = rootController;
+        RootProxyController proxy = includeProxy ? new RootProxyController(this) : null;
+        StudioOperations.Effect effect = includeProxy ? StudioOperations.Effect.NONE : StudioOperations.Effect.STOP_MEDIA;
         boolean accepted = operations.start(
-                new StudioOperations.Request(getString(R.string.recovery_in_progress)), true,
-                () -> controller.run(RootController.Action.STOP_ALL), controller::requestRootAndReadStatus);
+                new StudioOperations.Request(getString(R.string.recovery_in_progress), effect, null), true,
+                () -> restoreServices(controller, proxy), controller::requestRootAndReadStatus);
         if (!accepted) {
             showNotice(DashboardView.Notice.INFO, R.string.recovery_in_progress, "");
         }
+    }
+
+    private RuntimeState restoreServices(RootController controller, RootProxyController proxy) throws Exception {
+        RuntimeState media = null;
+        Exception mediaFailure = null;
+        try {
+            media = controller.run(RootController.Action.STOP_ALL);
+        } catch (IOException | RuntimeException failure) {
+            mediaFailure = failure;
+        }
+        if (proxy != null) {
+            String result = "unknown";
+            try {
+                result = proxy.stop();
+            } catch (InterruptedException interrupted) {
+                throw interrupted;
+            } catch (Exception unavailable) {
+                // Limit the recovery notice to localized results, without raw root output.
+            }
+            if (!"stopped".equals(result)) {
+                String description = getString(R.string.recovery_proxy_issue, getString(ProxyActivity.statusText(result)));
+                if (mediaFailure != null) description = safeMessage(mediaFailure) + "\n" + description;
+                throw new IOException(description);
+            }
+        }
+        if (mediaFailure != null) throw mediaFailure;
+        return media;
     }
 
     private void renderOperation(StudioOperations.Snapshot snapshot) {
@@ -505,7 +539,8 @@ public final class MainActivity extends Activity
         if (outcome.failure() != null) {
             renderOperationFailure(snapshot.recovery(), outcome, once);
         } else if (snapshot.recovery()) {
-            String details = getString(R.string.recovery_verified);
+            String details = getString(snapshot.request().effect() == StudioOperations.Effect.STOP_MEDIA
+                    ? R.string.recovery_media_verified : R.string.recovery_verified);
             dashboard.notice(DashboardView.Notice.INFO, getString(R.string.operation_restored), details);
             if (once) studioEvents.add(StudioEvents.Level.INFO, details);
         } else {
@@ -526,7 +561,7 @@ public final class MainActivity extends Activity
                 obsUrlInput.getText().clear();
             }
             case OBS_AUDIO_SELECTED -> obsAudioEdited = false;
-            case NONE -> { }
+            case NONE, STOP_MEDIA -> { }
         }
     }
 
@@ -986,7 +1021,7 @@ public final class MainActivity extends Activity
             return getString(cameraError.messageResource);
         }
         String message = error.getMessage();
-        if (message == null || message.isBlank()) message = error.getClass().getSimpleName();
+        if (message == null || message.trim().isEmpty()) message = error.getClass().getSimpleName();
         message = RootShell.redactDiagnostic(message);
         return message.length() > 1600 ? message.substring(0, 1600) + "…" : message;
     }
