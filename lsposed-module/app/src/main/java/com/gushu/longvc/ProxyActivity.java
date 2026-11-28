@@ -5,6 +5,8 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Insets;
@@ -16,10 +18,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.text.format.DateFormat;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -67,6 +72,7 @@ public final class ProxyActivity extends Activity {
     private Button appTest;
     private boolean busy;
     private boolean stopping;
+    private boolean importingEndpoint;
     private int operationId;
     private ConnectivityManager connectivity;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -155,7 +161,9 @@ public final class ProxyActivity extends Activity {
         options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         protocols.setAdapter(options);
         fields.addView(protocols);
-        host = field(R.string.proxy_host, R.id.proxy_host_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        host = setupInput(label(R.string.proxy_host), new ProxyHostInput(), R.id.proxy_host_field,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        host.setHint(R.string.proxy_host_hint);
         port = field(R.string.proxy_port, R.id.proxy_port_field, InputType.TYPE_CLASS_NUMBER);
         userLabel = label(R.string.proxy_username);
         user = input(userLabel, R.id.proxy_user_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -168,21 +176,22 @@ public final class ProxyActivity extends Activity {
         monitor.setText(R.string.proxy_monitor);
         monitor.setMinHeight(dp(48));
         fields.addView(monitor);
-        user.setSaveEnabled(false);
-        password.setSaveEnabled(false);
+        for (EditText sensitive : new EditText[]{host, user, password}) {
+            sensitive.setSaveEnabled(false);
+            sensitive.setImeOptions(sensitive.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                sensitive.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+            }
+        }
         url.setSaveEnabled(false);
         protocols.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                ProxyProfile.Protocol protocol = ProxyProfile.Protocol.values()[position];
-                boolean uuid = protocol == ProxyProfile.Protocol.VLESS || protocol == ProxyProfile.Protocol.VMESS;
-                userLabel.setText(uuid ? R.string.proxy_uuid : R.string.proxy_username);
-                show(userLabel, user, protocol != ProxyProfile.Protocol.HYSTERIA2);
-                show(passwordLabel, password, !uuid);
-                show(sniLabel, sni, protocol.tls);
+                updateProtocolFields(ProxyProfile.Protocol.values()[position]);
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
+        watchHostInput();
         result = label(R.string.proxy_idle);
         result.setVisibility(View.GONE);
         result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -277,6 +286,7 @@ public final class ProxyActivity extends Activity {
 
     private ProxyProfile profile() {
         try {
+            importEndpoint(value(host));
             ProxyProfile.Protocol protocol = ProxyProfile.Protocol.values()[protocols.getSelectedItemPosition()];
             return new ProxyProfile(protocol, value(host), value(port),
                     user.getVisibility() == View.VISIBLE ? value(user) : "",
@@ -286,6 +296,89 @@ public final class ProxyActivity extends Activity {
             result.setVisibility(View.VISIBLE);
             result.setText(R.string.proxy_invalid);
             return null;
+        }
+    }
+
+    private void updateProtocolFields(ProxyProfile.Protocol protocol) {
+        boolean uuid = protocol == ProxyProfile.Protocol.VLESS || protocol == ProxyProfile.Protocol.VMESS;
+        userLabel.setText(uuid ? R.string.proxy_uuid : R.string.proxy_username);
+        show(userLabel, user, protocol != ProxyProfile.Protocol.HYSTERIA2);
+        show(passwordLabel, password, !uuid);
+        show(sniLabel, sni, protocol.tls);
+    }
+
+    private boolean importEndpoint(String text) {
+        ProxyEndpoint endpoint = ProxyEndpoint.parse(text);
+        if (endpoint == null) return false;
+        ProxyProfile.Protocol protocol = switch (endpoint.scheme()) {
+            case "socks5", "socks5h" -> ProxyProfile.Protocol.SOCKS5;
+            case "http" -> ProxyProfile.Protocol.HTTP;
+            case "https" -> ProxyProfile.Protocol.HTTPS;
+            default -> ProxyProfile.Protocol.values()[protocols.getSelectedItemPosition()];
+        };
+        String portText = Integer.toString(endpoint.port());
+        // Validate the complete update before touching any field.
+        new ProxyProfile(protocol, endpoint.host(), portText, endpoint.user(), endpoint.password(), "");
+        importingEndpoint = true;
+        try {
+            protocols.setSelection(protocol.ordinal());
+            updateProtocolFields(protocol);
+            host.setText(endpoint.host());
+            host.setSelection(host.length());
+            host.setError(null);
+            port.setText(portText);
+            user.setText(endpoint.user());
+            password.setText(endpoint.password());
+            sni.setText("");
+        } finally {
+            importingEndpoint = false;
+        }
+        return true;
+    }
+
+    private void watchHostInput() {
+        host.addTextChangedListener(new TextWatcher() {
+            private String previousHost;
+
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {
+                previousHost = !importingEndpoint && after > 1 ? text.toString() : null;
+            }
+
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+
+            @Override public void afterTextChanged(Editable text) {
+                if (importingEndpoint || previousHost == null || text.toString().indexOf(':') < 0) return;
+                String original = previousHost;
+                try {
+                    importEndpoint(text.toString());
+                } catch (IllegalArgumentException invalid) {
+                    importingEndpoint = true;
+                    host.setText(original);
+                    importingEndpoint = false;
+                    host.setError(getString(R.string.proxy_import_invalid));
+                }
+            }
+        });
+    }
+
+    private final class ProxyHostInput extends EditText {
+        ProxyHostInput() { super(ProxyActivity.this); }
+
+        @Override public boolean onTextContextMenuItem(int id) {
+            if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
+                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+                CharSequence text = clip == null || clip.getItemCount() != 1 ? null : clip.getItemAt(0).getText();
+                if (text != null && text.toString().indexOf(':') >= 0) {
+                    try {
+                        if (importEndpoint(text.toString())) return true;
+                    } catch (IllegalArgumentException invalid) {
+                        setError(getString(R.string.proxy_import_invalid));
+                        return true;
+                    }
+                }
+            }
+            return super.onTextContextMenuItem(id);
         }
     }
 
@@ -397,7 +490,10 @@ public final class ProxyActivity extends Activity {
     }
 
     private EditText input(TextView label, int id, int type) {
-        EditText view = new EditText(this);
+        return setupInput(label, new EditText(this), id, type);
+    }
+
+    private EditText setupInput(TextView label, EditText view, int id, int type) {
         view.setId(id);
         view.setMinHeight(dp(48));
         view.setSingleLine(true);

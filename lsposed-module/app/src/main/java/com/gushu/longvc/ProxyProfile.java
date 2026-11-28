@@ -4,9 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.net.IDN;
 import java.net.URI;
-import java.util.Locale;
 import java.util.UUID;
 
 final class ProxyProfile {
@@ -32,17 +30,12 @@ final class ProxyProfile {
 
     ProxyProfile(Protocol protocol, String host, String port, String user, String secret, String serverName) {
         this.protocol = protocol;
-        this.server = hostName(host);
-        try {
-            this.port = Integer.parseInt(port.trim());
-        } catch (NumberFormatException invalid) {
-            throw new IllegalArgumentException("port");
-        }
-        if (this.port < 1 || this.port > 65535) throw new IllegalArgumentException("port");
+        this.server = ProxyEndpoint.hostName(host);
+        this.port = ProxyEndpoint.portNumber(port);
         this.user = user.trim();
         this.secret = secret;
-        this.serverName = serverName.trim().isEmpty() ? server : hostName(serverName);
-        if (secret.length() > 512 || hasControls(secret) || this.user.length() > 255 || hasControls(this.user)) {
+        this.serverName = serverName.trim().isEmpty() ? server : ProxyEndpoint.hostName(serverName);
+        if (secret.length() > 512 || ProxyEndpoint.hasControls(secret) || this.user.length() > 255 || ProxyEndpoint.hasControls(this.user)) {
             throw new IllegalArgumentException("credentials");
         }
         switch (protocol) {
@@ -117,7 +110,7 @@ final class ProxyProfile {
 
     static String testUrl(String value) {
         String url = value.trim();
-        if (url.length() > 2048 || hasControls(url)) throw new IllegalArgumentException("url");
+        if (url.length() > 2048 || ProxyEndpoint.hasControls(url)) throw new IllegalArgumentException("url");
         URI parsed = URI.create(url);
         if (!("http".equals(parsed.getScheme()) || "https".equals(parsed.getScheme()))
                 || parsed.getHost() == null || parsed.getRawUserInfo() != null || parsed.getPort() > 65535) {
@@ -126,23 +119,4 @@ final class ProxyProfile {
         return parsed.toASCIIString();
     }
 
-    private static String hostName(String value) {
-        String host = value.trim();
-        if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
-        if (host.indexOf(':') >= 0) {
-            if (!host.matches("[a-fA-F0-9:.]+") || URI.create("http://[" + host + "]").getHost() == null) {
-                throw new IllegalArgumentException("host");
-            }
-            return host;
-        }
-        String ascii = IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT);
-        if (ascii.isEmpty() || ascii.length() > 253 || !ascii.matches("[a-z0-9.-]+")) {
-            throw new IllegalArgumentException("host");
-        }
-        return ascii;
-    }
-
-    private static boolean hasControls(String value) {
-        return value.chars().anyMatch(ch -> ch <= 31 || ch == 127);
-    }
 }

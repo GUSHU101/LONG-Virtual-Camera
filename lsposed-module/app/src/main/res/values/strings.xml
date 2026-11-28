@@ -134,6 +134,8 @@
         <item>Hysteria2</item>
     </string-array>
     <string name="proxy_host">上游主机</string>
+    <string name="proxy_host_hint">可直接粘贴完整代理地址</string>
+    <string name="proxy_import_invalid">请检查代理地址格式、端口和认证字段。</string>
     <string name="proxy_port">端口</string>
     <string name="proxy_username">用户名（可选）</string>
     <string name="proxy_uuid">用户 UUID</string>
