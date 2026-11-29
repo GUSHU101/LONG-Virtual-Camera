@@ -31,7 +31,7 @@ LONGVC_AWK
 }
 
 firewall_awk() {
-    network awk -f /proc/self/fd/3 3<<'LONGVC_FIREWALL_AWK'
+    network awk -v nft="${1:-0}" -f /proc/self/fd/3 3<<'LONGVC_FIREWALL_AWK'
 # LONGVC_FIREWALL_CHECKER
 LONGVC_FIREWALL_AWK
 }
@@ -350,9 +350,14 @@ competing_proxy() {
     done
     if command -v nft >/dev/null; then
         rules=$(network nft list ruleset 2>/dev/null) || return 2
-        if printf '%s\n' "$rules" | grep -Eq '[[:space:]](tproxy|redirect)([[:space:];]|$)'; then
-            conflict_kind=redirect
+        if detail=$(printf '%s\n' "$rules" | firewall_awk 1); then
+            [ -z "$detail" ] || conflict_detail="nftables $detail"
+        elif printf '%s\n' "$rules" | grep -Eq '[[:space:]](tproxy|redirect)([[:space:];]|$)'; then
+            # Keep the conservative check for unrecognized ruleset structures.
             conflict_detail=nftables
+        fi
+        if [ -n "$conflict_detail" ]; then
+            conflict_kind=redirect
             return 1
         fi
     elif [ -d /sys/module/nf_tables ]; then

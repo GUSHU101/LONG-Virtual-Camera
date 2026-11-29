@@ -441,14 +441,13 @@ local function tick()
         local current = win.WaitForSingleObject(child.process, 0)
         if current == 0 or current == 0xffffffff then
             local stopping = child.job == nil
-            local was_ready = child.ready_at ~= nil
             local code = ffi.new("uint32_t[1]")
             win.GetExitCodeProcess(child.process, code)
             stop()
             win.CloseHandle(child.process)
             child = nil
             if not stopping then
-                if not ((was_ready or retries > 0) and schedule_restart(now)) then
+                if not schedule_restart(now) then
                     desired = nil
                     warn("MediaMTX 已退出（代码 " .. tonumber(code[0]) .. "）。请检查端口和版本。")
                 end
@@ -460,7 +459,7 @@ local function tick()
                     .. publish_url(child.spec) .. "。")
             elseif now - child.launched >= STARTUP_MS then
                 stop()
-                if retries == 0 or not schedule_restart(now) then
+                if not schedule_restart(now) then
                     desired = nil
                     warn("MediaMTX 未在指定端口开始监听。请检查端口和版本。")
                 end

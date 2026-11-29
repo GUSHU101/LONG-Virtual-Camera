@@ -73,6 +73,7 @@ struct PinnedSlot
   uint32_t slot_size = 0;
   uint32_t color_flags = 0;
   uint64_t frame_seq = 0;
+  uint64_t published_boottime_ms = 0;
 
   ~PinnedSlot() { release_read(); }
 
@@ -132,6 +133,8 @@ private:
     const uint32_t slot_size = __atomic_load_n(&header->slot_size, __ATOMIC_ACQUIRE);
     const uint32_t format = __atomic_load_n(&header->format, __ATOMIC_ACQUIRE);
     const uint64_t frame_seq = atomic_load_explicit(&header->frame_counter, memory_order_acquire);
+    const uint64_t published_ms = atomic_load_explicit(&header->published_boottime_ms,
+                                                        memory_order_relaxed);
     const uint32_t wi = atomic_load_explicit(&header->write_index, memory_order_acquire) % n;
     if (magic != CR_FEED_MAGIC || version != CR_FEED_SHM_VERSION || frame_seq == 0)
       return false;
@@ -181,6 +184,7 @@ private:
     out.slot_size = slot_size;
     out.color_flags = format;
     out.frame_seq = frame_seq;
+    out.published_boottime_ms = published_ms;
     return true;
   }
 };
@@ -298,30 +302,11 @@ static inline int64_t monotonic_ns()
   return (int64_t) ts.tv_sec * 1000000000LL + (int64_t) ts.tv_nsec;
 }
 
-// ReCam rejects a publication once it has stopped advancing. Preserve that
-// fail-open privacy/safety property without changing CamReplace's compact shm
-// ABI: cameraserver tracks progress locally and falls back to the real sensor
-// if a connected-but-stalled feeder leaves READY on an old frame.
-static constexpr int64_t kFrameStaleNs = 2LL * 1000LL * 1000LL * 1000LL;
-static std::mutex g_frame_freshness_mu;
-static uint32_t g_fresh_generation = 0;
-static uint64_t g_fresh_sequence = 0;
-static int64_t g_fresh_progress_ns = 0;
-
 static bool frame_is_fresh(const PinnedSlot& frame)
 {
-  const int64_t now = monotonic_ns();
-  std::lock_guard<std::mutex> lock(g_frame_freshness_mu);
-  if (frame.generation != g_fresh_generation ||
-      frame.frame_seq != g_fresh_sequence || g_fresh_progress_ns <= 0 ||
-      now < g_fresh_progress_ns)
-  {
-    g_fresh_generation = frame.generation;
-    g_fresh_sequence = frame.frame_seq;
-    g_fresh_progress_ns = now;
-    return true;
-  }
-  return now - g_fresh_progress_ns <= kFrameStaleNs;
+  const uint64_t now = cr_feed_boottime_ms();
+  const uint64_t published = frame.published_boottime_ms;
+  return published != 0 && now >= published && now - published <= CR_FEED_STALE_MS;
 }
 
 static bool capture_frame_is_eligible(const PinnedSlot& source)
@@ -892,6 +877,7 @@ struct EncodedJpeg
   uint32_t width = 0;
   uint32_t height = 0;
   unsigned zoom = CR_NV21_ZOOM_ONE;
+  unsigned orientation = 1;
 };
 
 static std::mutex g_jpeg_cache_mutex;
@@ -1030,6 +1016,9 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
     return false;
   const size_t encode_cap = buf_capacity - overhead;
   const int target_w = capture.width, target_h = capture.height;
+  const bool transpose = capture.orientation >= 5;
+  const int display_w = transpose ? target_h : target_w;
+  const int display_h = transpose ? target_w : target_h;
   PinnedSlot source;
   if (!g_shm.pin_current(source) || !capture_frame_is_eligible(source))
     return false;
@@ -1049,7 +1038,7 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
   cr_nv21_crop_rect crop;
   if (target_w < 8 || target_h < 8 || target_w > 8192 || target_h > 8192 ||
       target_pixels > kMaxJpegPixels ||
-      !cr_nv21_zoom_crop(src_w, src_h, target_w, target_h, zoom, &crop))
+      !cr_nv21_zoom_crop(src_w, src_h, display_w, display_h, zoom, &crop))
   {
     LOGW("blob: unsupported JPEG dimensions %dx%d", target_w, target_h);
     return false;
@@ -1061,26 +1050,33 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
     if (g_jpeg_cache.data && g_jpeg_cache.generation == source.generation &&
         g_jpeg_cache.frame == cur_frame && g_jpeg_cache.capacity == encode_cap &&
         g_jpeg_cache.width == static_cast<uint32_t>(target_w) &&
-        g_jpeg_cache.height == static_cast<uint32_t>(target_h) && g_jpeg_cache.zoom == zoom)
+        g_jpeg_cache.height == static_cast<uint32_t>(target_h) && g_jpeg_cache.zoom == zoom &&
+        g_jpeg_cache.orientation == capture.orientation)
       jpeg = g_jpeg_cache;
   }
   const bool cache_hit = static_cast<bool>(jpeg.data);
   if (!cache_hit)
   {
-    const bool same_size = src_w == target_w && src_h == target_h && zoom == CR_NV21_ZOOM_ONE;
+    const bool same_size = src_w == display_w && src_h == display_h && zoom == CR_NV21_ZOOM_ONE;
+    const bool reorient = capture.orientation != 1;
     const size_t pixel_bytes = target_pixels + target_pixels / 2;
     std::unique_ptr<uint8_t[]> pixels(new (std::nothrow) uint8_t[pixel_bytes]);
     if (!pixels)
       return false;
-    if (same_size)
+    if (same_size && reorient)
+      cr_nv21_store_jpeg_orientation(source.data, pixels.get(), target_w, target_h, capture.orientation);
+    else if (same_size)
       memcpy(pixels.get(), source.data, pixel_bytes);
     else
     {
       // A still upsample can preserve more luma contrast with a wider filter.
       // Copy the input before that extra work so the feeder can keep publishing.
       const bool refine = target_pixels <= CR_FEED_MAX_PIXELS &&
-                          crop.width <= target_w && crop.height <= target_h &&
-                          (crop.width < target_w || crop.height < target_h);
+                          crop.width <= display_w && crop.height <= display_h &&
+                          (crop.width < display_w || crop.height < display_h);
+      std::unique_ptr<uint8_t[]> display(reorient ? new (std::nothrow) uint8_t[pixel_bytes] : nullptr);
+      if (reorient && !display)
+        return false;
       std::unique_ptr<uint8_t[]> snapshot(refine ? new (std::nothrow) uint8_t[source.slot_size] : nullptr);
       if (snapshot)
       {
@@ -1088,10 +1084,14 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
         source.release_read();
       }
       const auto* input = snapshot ? snapshot.get() : source.data;
-      cr_nv21_blit_zoom(input, src_w, src_h, pixels.get(), pixels.get() + target_pixels,
-                       target_w, target_h, target_w, target_w, 0, zoom);
+      auto* output = reorient ? display.get() : pixels.get();
+      cr_nv21_blit_zoom(input, src_w, src_h, output, output + target_pixels,
+                        display_w, display_h, display_w, display_w, 0, zoom);
       if (snapshot)
-        cr_nv21_refine_photo_luma(input, src_w, crop, pixels.get(), target_w, target_h);
+        cr_nv21_refine_photo_luma(input, src_w, crop, output, display_w, display_h);
+      source.release_read();
+      if (reorient)
+        cr_nv21_store_jpeg_orientation(output, pixels.get(), target_w, target_h, capture.orientation);
     }
     source.release_read();
     uint8_t* encoded = nullptr;
@@ -1113,6 +1113,7 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
     jpeg.width = target_w;
     jpeg.height = target_h;
     jpeg.zoom = zoom;
+    jpeg.orientation = capture.orientation;
     std::lock_guard<std::mutex> guard(g_jpeg_cache_mutex);
     g_jpeg_cache = jpeg;
   }

@@ -108,7 +108,10 @@ RULES
 esac
 SH
 cp "$root/bin/iptables-save" "$root/bin/ip6tables-save"
-printf '#!/bin/sh\nexit 0\n' > "$root/bin/nft"
+cat > "$root/bin/nft" <<'SH'
+#!/bin/sh
+[ -z "${NFT_RULES:-}" ] || printf '%s\n' "$NFT_RULES"
+SH
 chmod +x "$root/bin/iptables-save" "$root/bin/ip6tables-save" "$root/bin/nft"
 bash -n "$launcher"
 export FIXTURE="$root"
@@ -139,6 +142,11 @@ initial_policy_snapshot '' "$ipv6_aux"
 [[ $(NETWORK=foreign_tun control start </dev/null || true) == proxy=competing_tun ]]
 [[ $(NETWORK=redirect control status blockers) == $'proxy_blocker=redirect\nproxy_blocker_detail=ipv4 mangle PREROUTING box-external TPROXY\nproxy=stopped' ]]
 [[ $(NETWORK=redirect6 control status blockers) == $'proxy_blocker=redirect\nproxy_blocker_detail=ipv6 mangle PREROUTING box-external TPROXY\nproxy=stopped' ]]
+nft_fixture() {
+    printf 'table inet fixture {\n chain output {\n  type nat hook output priority dstnat; policy accept;\n  %s\n }\n chain orphan {\n  tcp dport 8888 redirect to :18080\n }\n}\n' "$1"
+}
+[[ $(NFT_RULES="$(nft_fixture 'counter')" control status blockers) == $'proxy_blocker=none\nproxy=stopped' ]]
+[[ $(NFT_RULES="$(nft_fixture 'jump orphan')" control status blockers) == $'proxy_blocker=redirect\nproxy_blocker_detail=nftables inet fixture output orphan redirect\nproxy=stopped' ]]
 [[ $(NETWORK=foreign_tun control status blockers) == $'proxy_blocker=tun\nproxy_blocker_detail=tun vpn-test\nproxy=stopped' ]]
 [[ $(NETWORK=unreadable_tables control status blockers) == $'proxy_blocker=unknown\nproxy=stopped' ]]
 [[ $(NETWORK=incomplete control start </dev/null || true) == proxy=conflict_unknown ]]

@@ -218,7 +218,7 @@ struct ShmOut
     if (!cr_feed_claim_write(hd, cur_wi, &next))
       return;
     memcpy(static_cast<uint8_t*>(map) + cr_feed_slot_offset(slot_bytes, next), src, slot_bytes);
-    cr_feed_publish(hd, next);
+    cr_feed_publish(hd, next, cr_feed_boottime_ms());
     atomic_store_explicit(&hd->channel_state, CR_CHANNEL_STATE_READY,
                           memory_order_release);
     if (!ready_logged)

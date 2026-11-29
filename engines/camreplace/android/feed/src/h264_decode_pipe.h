@@ -212,7 +212,7 @@ struct ShmOut
       __atomic_store_n(&hd->format, color_flags, __ATOMIC_RELEASE);
       atomic_store(&hd->generation, cr_feed_next_generation(atomic_load(&hd->generation)));
     }
-    cr_feed_publish(hd, next);
+    cr_feed_publish(hd, next, cr_feed_boottime_ms());
     atomic_store_explicit(&hd->channel_state, CR_CHANNEL_STATE_READY,
                           memory_order_release);
     cur_wi = next;

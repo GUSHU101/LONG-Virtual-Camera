@@ -168,6 +168,39 @@ final class PayloadInstaller {
         }
     }
 
+    void probeMedia(String mediaPath, boolean audio) throws IOException, InterruptedException {
+        requireArm64();
+        Entry feeder = requireEntry(readManifest(), "cr_feed_proc");
+        String installed = REMOTE_ROOT + "cr_feed_proc";
+        String input = (audio ? "probe_audio:" : "probe_video:") + mediaPath;
+        if (isRemoteEntryCurrent(installed, feeder, true)) {
+            runMediaProbe(installed, input);
+            return;
+        }
+
+        // Import can precede installation or occur during an upgrade. Check
+        // the file with the packaged decoder without stopping the live feeder.
+        ensureDeploymentDirectory();
+        verifyPackagedAsset("cr_feed_proc", feeder);
+        String staged = REMOTE_ROOT + ".longvc-media-probe-" + Long.toUnsignedString(System.nanoTime());
+        try {
+            streamAsset("cr_feed_proc", staged);
+            if (!isRemoteEntryCurrent(staged, feeder, false)) {
+                throw new IOException("media decoder verification failed");
+            }
+            requireOk("prepare media decoder", shell.execute("chmod 0700 '" + staged + "'", 10L));
+            runMediaProbe(staged, input);
+        } finally {
+            discardStage("rm -f '" + staged + "'");
+        }
+    }
+
+    private void runMediaProbe(String decoder, String input) throws IOException, InterruptedException {
+        RootShell.Result result = shell.execute(
+                "timeout -k 1 8 '" + decoder + "' --feed '" + input + "' >/dev/null 2>&1", 12L);
+        if (!result.ok()) throw new IOException("无法解码所选素材的首帧，请检查文件是否完整且编码受支持");
+    }
+
     private void streamAsset(String name, String remote)
             throws IOException, InterruptedException {
         try (InputStream input = assets.open(ASSET_ROOT + name, AssetManager.ACCESS_STREAMING)) {

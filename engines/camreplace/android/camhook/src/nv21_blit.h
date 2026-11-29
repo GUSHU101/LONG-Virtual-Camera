@@ -35,6 +35,11 @@ extern "C"
   int cr_nv21_zoom_crop(int src_w, int src_h, int dst_w, int dst_h,
                         unsigned zoom_q10, cr_nv21_crop_rect* out);
 
+  // Convert display-oriented NV21 to the stored JPEG raster. Input and output
+  // are distinct buffers. Orientations 5–8 exchange display width and height.
+  void cr_nv21_store_jpeg_orientation(const uint8_t* display, uint8_t* stored,
+                                      int width, int height, unsigned orientation);
+
   // Source: contiguous Y plane at src + then interleaved VU at src + src_w*src_h
   // (i.e. NV21: V byte first in each chroma pair).
   // Destination: Y plane + VU/UV plane. The Y plane uses dst_y_stride between

@@ -38,7 +38,7 @@ static void* publish_frames(void* opaque)
       expected = 1ull;
     atomic_store_explicit(&stress->payload_sequence[slot], expected,
                           memory_order_relaxed);
-    assert(cr_feed_publish(&stress->header, slot) == expected);
+    assert(cr_feed_publish(&stress->header, slot, expected) == expected);
     current = slot;
   }
 done:
@@ -114,19 +114,20 @@ int main(void)
   assert(cr_feed_claim_write(&header, 0, &slot1));
   assert(slot1 == 1);
   assert(!cr_feed_slot_try_read(&header, slot1));
-  cr_feed_publish(&header, slot1);
+  cr_feed_publish(&header, slot1, 1000);
   assert(cr_feed_slot_try_read(&header, slot1));
 
   uint32_t slot2 = 0;
   assert(cr_feed_claim_write(&header, slot1, &slot2));
   assert(slot2 == 2);
-  cr_feed_publish(&header, slot2);
+  cr_feed_publish(&header, slot2, 1020);
   assert(cr_feed_slot_try_read(&header, slot2));
 
   uint32_t slot0 = 99;
   assert(cr_feed_claim_write(&header, slot2, &slot0));
   assert(slot0 == 0);
-  cr_feed_publish(&header, slot0);
+  cr_feed_publish(&header, slot0, 1040);
+  assert(atomic_load(&header.published_boottime_ms) == 1040);
   assert(cr_feed_slot_try_read(&header, slot0));
 
   uint32_t blocked = 99;
@@ -173,7 +174,7 @@ int main(void)
   assert(cr_feed_next_generation(UINT32_MAX) == 1u);
   atomic_store(&header.frame_counter, UINT64_MAX);
   atomic_store(&header.slot_state[1], CR_FEED_SLOT_WRITER);
-  assert(cr_feed_publish(&header, 1) == 1u);
+  assert(cr_feed_publish(&header, 1, 1000) == 1u);
   assert(atomic_load(&header.frame_counter) == 1u);
 
   // Deterministic 100k-operation stress: readers are never decremented below
@@ -202,7 +203,7 @@ int main(void)
       if (cr_feed_claim_write(&header, current, &claim))
       {
         assert(held[claim] == 0u);
-        cr_feed_publish(&header, claim);
+        cr_feed_publish(&header, claim, 1000);
         current = claim;
       }
     }

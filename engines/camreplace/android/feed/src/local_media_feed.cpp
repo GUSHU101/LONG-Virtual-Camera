@@ -860,7 +860,7 @@ public:
     }
   }
 
-  int run(AudioShmWriter& writer)
+  int run(AudioShmWriter* writer)
   {
     bool format_ready = false;
     bool input_eos = false;
@@ -910,8 +910,8 @@ public:
         AMediaFormat_getInt32(format, OBF("pcm-encoding").c_str(), &encoding);
         AMediaFormat_delete(format);
         if (sr < 8000 || sr > 192000 || ch < 1 || ch > 2 || encoding != 2 ||
-            !writer.configure(static_cast<uint32_t>(sr),
-                              static_cast<uint32_t>(ch)))
+            (writer && !writer->configure(static_cast<uint32_t>(sr),
+                                          static_cast<uint32_t>(ch))))
         {
           LOGE(OBF("local audio: unsupported PCM output sr=%d ch=%d encoding=%d").c_str(),
                sr, ch, encoding);
@@ -928,11 +928,17 @@ public:
       size_t capacity = 0;
       uint8_t* bytes =
           AMediaCodec_getOutputBuffer(codec_, static_cast<size_t>(output), &capacity);
-      if (format_ready && bytes && info.offset >= 0 && info.size > 0 &&
+      if (format_ready && bytes && info.offset >= 0 &&
+          info.size >= static_cast<int32_t>(channels * 2u) &&
           static_cast<size_t>(info.offset) <= capacity &&
           static_cast<size_t>(info.size) <=
               capacity - static_cast<size_t>(info.offset))
       {
+        if (!writer)
+        {
+          AMediaCodec_releaseOutputBuffer(codec_, static_cast<size_t>(output), false);
+          return 0;
+        }
         const uint8_t* cursor = bytes + info.offset;
         size_t remaining = static_cast<size_t>(info.size);
         const uint64_t bytes_per_second =
@@ -943,7 +949,7 @@ public:
           chunk -= chunk % (channels * 2u);
           if (chunk == 0)
             break;
-          if (!writer.write(cursor, chunk))
+          if (!writer->write(cursor, chunk))
           {
             AMediaCodec_releaseOutputBuffer(codec_, static_cast<size_t>(output),
                                             false);
@@ -993,11 +999,13 @@ bool read_exact_fd(int fd, void* destination, size_t count)
 
 } // namespace
 
-extern "C" int cr_feed_run_file_video(const char* path)
+extern "C" int cr_feed_run_file_video(const char* path, bool probe_only)
 {
   FileVideoPlayback playback;
   if (!playback.open(path))
     return -1;
+  if (probe_only)
+    return playback.next() ? 0 : -1;
   int output_width = 0;
   int output_height = 0;
   cr_feed::ShmOut shared;
@@ -1110,13 +1118,15 @@ extern "C" int cr_feed_run_file_nv21(const char* path)
   return 0;
 }
 
-extern "C" int cr_feed_run_file_audio(const char* path)
+extern "C" int cr_feed_run_file_audio(const char* path, bool probe_only)
 {
-  AudioShmWriter shared;
-  if (!shared.open())
-    return -1;
   FileAudioDecoder decoder;
   if (!decoder.open(path))
     return -1;
-  return decoder.run(shared);
+  if (probe_only)
+    return decoder.run(nullptr);
+  AudioShmWriter shared;
+  if (!shared.open())
+    return -1;
+  return decoder.run(&shared);
 }

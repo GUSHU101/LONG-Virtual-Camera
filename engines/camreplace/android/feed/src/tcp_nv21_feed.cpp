@@ -211,7 +211,7 @@ struct ShmOut
       cr_feed_abort_write(hd, next);
       return false;
     }
-    cr_feed_publish(hd, next);
+    cr_feed_publish(hd, next, cr_feed_boottime_ms());
     atomic_store_explicit(&hd->channel_state, CR_CHANNEL_STATE_READY,
                           memory_order_release);
     if (!ready_logged)

@@ -48,6 +48,42 @@ int cr_nv21_zoom_crop(int src_w, int src_h, int dst_w, int dst_h,
   return 1;
 }
 
+static void store_oriented_plane(const uint8_t* display, uint8_t* stored,
+                                 int width, int height, int step, unsigned orientation)
+{
+  const ptrdiff_t stride = (orientation >= 5 ? height : width) * step;
+  ptrdiff_t origin = 0, dx = step, dy = stride;
+  switch (orientation)
+  {
+    case 2: origin = (width - 1) * step; dx = -step; break;
+    case 3: origin = (width - 1) * step + (height - 1) * stride; dx = -step; dy = -stride; break;
+    case 4: origin = (height - 1) * stride; dy = -stride; break;
+    case 5: dx = stride; dy = step; break;
+    case 6: origin = (height - 1) * step; dx = stride; dy = -step; break;
+    case 7: origin = (height - 1) * step + (width - 1) * stride; dx = -stride; dy = -step; break;
+    case 8: origin = (width - 1) * stride; dx = -stride; dy = step; break;
+    default: memcpy(stored, display, (size_t) width * height * step); return;
+  }
+  for (int y = 0; y < height; ++y)
+  {
+    const ptrdiff_t row = origin + y * dy;
+    for (int x = 0; x < width; ++x)
+    {
+      const ptrdiff_t index = row + x * dx;
+      *stored++ = display[index];
+      if (step == 2) *stored++ = display[index + 1];
+    }
+  }
+}
+
+void cr_nv21_store_jpeg_orientation(const uint8_t* display, uint8_t* stored,
+                                     int width, int height, unsigned orientation)
+{
+  const size_t luma = (size_t) width * height;
+  store_oriented_plane(display, stored, width, height, 1, orientation);
+  store_oriented_plane(display + luma, stored + luma, width / 2, height / 2, 2, orientation);
+}
+
 static inline uint8_t blend(uint8_t a, uint8_t b, uint32_t fx_q16)
 {
   // fx in [0,65535], blend = a + (b-a)*fx>>16.

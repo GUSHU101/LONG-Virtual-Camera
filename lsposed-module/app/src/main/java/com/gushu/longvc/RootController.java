@@ -130,6 +130,7 @@ final class RootController {
     private RuntimeState replaceMedia(MediaSourceManager.PreparedMedia media)
             throws IOException, InterruptedException {
         try (media) {
+            media.validateDecode(installer);
             RuntimeState state = replaceSource(() -> mediaSources.commitMedia(media));
             if (!media.confirmsVisualImport(state)) {
                 throw new IOException("已无法确认导入的画面来源。请刷新状态，核对其他操作是否更换了来源。");
@@ -187,8 +188,9 @@ final class RootController {
         RuntimeState before = status();
         boolean active = before.cameraEnabled || before.photoEnabled || before.micEnabled;
         if (active || !before.modeMarkersClear || !before.feedersIdle) run(Action.STOP_ALL);
+        MediaSourceManager.SourceChange change;
         try {
-            mutation.apply();
+            change = mutation.apply();
         } catch (InterruptedException cancelled) {
             // Emergency stop deliberately interrupts media staging. Restoring
             // the old leases here would race recovery and re-arm replacement.
@@ -206,21 +208,26 @@ final class RootController {
             throw failure;
         }
 
+        RuntimeState after;
         try {
             restore(before, status());
-            return status();
+            after = status();
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
             throw cancelled;
-        } catch (IOException failure) {
+        } catch (IOException | RuntimeException failure) {
             try {
-                run(Action.STOP_ALL);
+                if (change != null) change.rollback();
+                else run(Action.STOP_ALL);
+                if (active) restore(before, status());
             } catch (IOException | InterruptedException | RuntimeException cleanup) {
                 if (cleanup instanceof InterruptedException) Thread.currentThread().interrupt();
                 failure.addSuppressed(cleanup);
             }
             throw failure;
         }
+        if (change != null) change.finish();
+        return after;
     }
 
     private void restore(RuntimeState state, RuntimeState source)
@@ -244,6 +251,6 @@ final class RootController {
 
     @FunctionalInterface
     private interface SourceMutation {
-        void apply() throws IOException, InterruptedException;
+        MediaSourceManager.SourceChange apply() throws IOException, InterruptedException;
     }
 }

@@ -205,6 +205,28 @@ static int photo_luma_contract(void)
   return 0;
 }
 
+static int jpeg_orientation_contract(void)
+{
+  const uint8_t display[] = {1, 2, 3, 4, 5, 6, 7, 8, 100, 101, 200, 201};
+  const uint8_t stored_luma[][8] = {
+    {1, 2, 3, 4, 5, 6, 7, 8}, {4, 3, 2, 1, 8, 7, 6, 5},
+    {8, 7, 6, 5, 4, 3, 2, 1}, {5, 6, 7, 8, 1, 2, 3, 4},
+    {1, 3, 5, 7, 2, 4, 6, 8}, {2, 4, 6, 8, 1, 3, 5, 7},
+    {8, 6, 4, 2, 7, 5, 3, 1}, {7, 5, 3, 1, 8, 6, 4, 2},
+  };
+  for (unsigned orientation = 1; orientation <= 8; ++orientation)
+  {
+    uint8_t result[sizeof(display)];
+    cr_nv21_store_jpeg_orientation(display, result, 4, 2, orientation);
+    const int reversed = orientation == 2 || orientation == 3 || orientation >= 7;
+    const uint8_t reversed_vu[] = {200, 201, 100, 101};
+    if (memcmp(result, stored_luma[orientation - 1], 8) != 0 ||
+        memcmp(result + 8, reversed ? reversed_vu : display + 8, 4) != 0)
+      return 1;
+  }
+  return 0;
+}
+
 int main(void)
 {
   const int crop = crop_contract();
@@ -212,6 +234,7 @@ int main(void)
   const int basic = blit_contract();
   if (basic) return basic;
   if (photo_luma_contract()) return 31;
+  if (jpeg_orientation_contract()) return 32;
   if (exact_scaling(40, 24, 110, 82, CR_NV21_ZOOM_ONE) ||
       exact_scaling(70, 110, 26, 32, CR_NV21_ZOOM_ONE) ||
       exact_scaling(384, 216, 192, 108, CR_NV21_ZOOM_ONE) ||

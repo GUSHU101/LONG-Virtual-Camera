@@ -67,19 +67,19 @@ final class MediaSourceManager {
         return prepareMedia(requireInput(uri), size, "audio", "");
     }
 
-    void configureObs(String requestedUrl, boolean obsAudio) throws IOException, InterruptedException {
+    SourceChange configureObs(String requestedUrl, boolean obsAudio) throws IOException, InterruptedException {
         ensureStorage();
         SourceSnapshot current = readConfig();
         String url = resolveObsUrl(requestedUrl, current.config);
-        commitConfig(current, current.config.withObs(url, obsAudio));
+        return applyConfig(current, current.config.withObs(url, obsAudio));
     }
 
-    void configureObsAudio(String requestedUrl) throws IOException, InterruptedException {
+    SourceChange configureObsAudio(String requestedUrl) throws IOException, InterruptedException {
         ensureStorage();
         SourceSnapshot current = readConfig();
         String url = resolveObsUrl(requestedUrl, current.config);
-        if ("obs".equals(current.config.audioMode) && url.equals(current.config.obsUrl)) return;
-        commitConfig(current, current.config.withObsAudio(url));
+        if ("obs".equals(current.config.audioMode) && url.equals(current.config.obsUrl)) return null;
+        return applyConfig(current, current.config.withObsAudio(url));
     }
 
     boolean obsSettingsMatch(String requestedUrl, boolean obsAudio)
@@ -134,13 +134,13 @@ final class MediaSourceManager {
         return new PreparedMedia(staged, type, kind, fingerprint);
     }
 
-    void commitMedia(PreparedMedia media) throws IOException, InterruptedException {
+    SourceChange commitMedia(PreparedMedia media) throws IOException, InterruptedException {
         SourceSnapshot current = readConfig();
         String published = publishImmutable(media.staged, media.type, media.fingerprint);
         SourceConfig next = "audio".equals(media.type)
                 ? current.config.withAudio(published)
                 : current.config.withVisual(media.kind, published);
-        commitConfig(current, next);
+        return applyConfig(current, next);
     }
 
     private void ensureStorage() throws IOException, InterruptedException {
@@ -226,9 +226,14 @@ final class MediaSourceManager {
         return new SourceSnapshot(SourceConfig.parse(result.output), hex(sha256().digest(contents)));
     }
 
-    private void commitConfig(SourceSnapshot current, SourceConfig config)
+    private SourceChange applyConfig(SourceSnapshot previous, SourceConfig next)
             throws IOException, InterruptedException {
-        String serialized = config.serialize();
+        String revision = commitConfig(previous.digest, next.serialize(), "retain");
+        return new SourceChange(previous, next, revision);
+    }
+
+    private String commitConfig(String expected, String serialized, String mode)
+            throws IOException, InterruptedException {
         byte[] bytes = serialized.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         String stageDigest = hex(sha256().digest(bytes));
         String stageName = ".source-config-" + UUID.randomUUID();
@@ -236,7 +241,7 @@ final class MediaSourceManager {
         try {
             streamSmall(serialized, staged);
             String command = PayloadInstaller.REMOTE_SCRIPT + " commit-source "
-                    + stageName + " " + current.digest + " " + stageDigest;
+                    + stageName + " " + expected + " " + stageDigest + " " + mode;
             RootShell.Result result = shell.execute(command, 30L);
             if (result.hasLine("message=source_config_conflict")
                     || result.hasLine("message=source_runtime_active")) {
@@ -246,8 +251,41 @@ final class MediaSourceManager {
             if (!result.hasLine("result=ok") || !result.hasLine("action=commit-source")) {
                 throw new IOException("source configuration commit did not finish");
             }
+            return stageDigest;
         } finally {
             cleanup(staged);
+        }
+    }
+
+    final class SourceChange {
+        private final SourceSnapshot previous;
+        private final SourceConfig next;
+        private final String revision;
+
+        private SourceChange(SourceSnapshot previous, SourceConfig next, String revision) {
+            this.previous = previous;
+            this.next = next;
+            this.revision = revision;
+        }
+
+        void rollback() throws IOException, InterruptedException {
+            commitConfig(revision, previous.config.serialize(), "rollback");
+        }
+
+        void finish() throws InterruptedException {
+            String visual = obsoletePath(previous.config.visualPath, next.visualPath, "visual");
+            String audio = obsoletePath(previous.config.audioPath, next.audioPath, "audio");
+            if (visual.isEmpty() && audio.isEmpty()) return;
+            try {
+                shell.execute(PayloadInstaller.REMOTE_SCRIPT + " prune-source " + revision
+                        + " '" + visual + "' '" + audio + "'", 10L);
+            } catch (IOException ignored) {
+                // A newer source or a failed cleanup must leave both media files available.
+            }
+        }
+
+        private String obsoletePath(String oldPath, String newPath, String type) {
+            return !oldPath.equals(newPath) && SourceConfig.validMediaPath(oldPath, type) ? oldPath : "";
         }
     }
 
@@ -616,6 +654,10 @@ final class MediaSourceManager {
 
         boolean confirmsVisualImport(RuntimeState state) {
             return !"visual".equals(type) || state.matchesLocalVisual(kind, fingerprint.sha256);
+        }
+
+        void validateDecode(PayloadInstaller installer) throws IOException, InterruptedException {
+            if (!"image".equals(kind)) installer.probeMedia(staged, "audio".equals(type));
         }
 
         @Override

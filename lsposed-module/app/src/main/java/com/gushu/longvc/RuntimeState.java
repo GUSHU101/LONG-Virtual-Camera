@@ -31,6 +31,7 @@ final class RuntimeState {
     final boolean audioHookReady;
     final boolean audioRuntimeStock;
     final boolean videoChannelReady;
+    final boolean videoChannelStalled;
     final String videoFrameSize;
     final boolean videoInputMinimumMet;
     final boolean audioChannelReady;
@@ -80,6 +81,8 @@ final class RuntimeState {
         this.audioHookReady = flag(values, "audio_hook_ready");
         this.audioRuntimeStock = "stock".equals(values.get("audio_runtime"));
         this.videoChannelReady = flag(values, "video_channel_ready");
+        this.videoChannelStalled = controllerVerified && !videoChannelReady
+                && flag(values, "video_channel_stalled");
         String frameSize = values.getOrDefault("video_frame_size", "");
         this.videoFrameSize = controllerVerified && videoChannelReady
                 && frameSize.matches("[1-9][0-9]{0,3}x[1-9][0-9]{0,3}") ? frameSize : "";

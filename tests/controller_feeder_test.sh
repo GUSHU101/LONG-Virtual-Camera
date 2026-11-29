@@ -75,17 +75,29 @@ stop_feeder '--role obs'
 
 fixture_pids=''
 [[ $(feeder_runtime_state) == idle ]]
-dd if=/dev/zero of="$DATA/feed" bs=64 count=1 2>/dev/null
+dd if=/dev/zero of="$DATA/feed" bs=72 count=1 2>/dev/null
 printf 'CRFD' | dd of="$DATA/feed" bs=1 conv=notrunc 2>/dev/null
 printf '\001\000\000\000' | dd of="$DATA/feed" bs=1 seek=48 conv=notrunc 2>/dev/null
 channel_has_header "$DATA/feed" 44465243 48
-if video_frame_size; then exit 1; fi
-printf 'CRFD\003\000\000\000\200\007\000\000\070\004\000\000\200\007\000\000\000\166\057\000' |
+printf '1.50 0.00\n' > "$PROC_ROOT/uptime"
+if video_frame_status; then exit 1; fi
+printf 'CRFD\004\000\000\000\200\007\000\000\070\004\000\000\200\007\000\000\000\166\057\000' |
   dd of="$DATA/feed" bs=1 conv=notrunc 2>/dev/null
 printf '\001' | dd of="$DATA/feed" bs=1 seek=40 conv=notrunc 2>/dev/null
-[[ $(video_frame_size) == 1920x1080 ]]
+printf '\350\003' | dd of="$DATA/feed" bs=1 seek=64 conv=notrunc 2>/dev/null
+[[ $(video_frame_status) == 1920x1080 ]]
 [[ $(print_status | awk -F= '$1=="video_channel_ready"{print $2}') == 0 ]]
 [[ $(print_status) != *video_frame_size=* ]]
+
+fixture_pids=41
+[[ $(print_status) == *$'\nvideo_frame_size=1920x1080\n'* ]]
+printf '3.10 0.00\n' > "$PROC_ROOT/uptime"
+status=$(print_status)
+[[ $status == *$'\nvideo_channel_ready=0\n'* && $status == *$'\nvideo_channel_stalled=1\n'* ]]
+[[ $status != *video_frame_size=* ]]
+printf '\034\014' | dd of="$DATA/feed" bs=1 seek=64 conv=notrunc 2>/dev/null
+[[ $(print_status) == *$'\nvideo_frame_size=1920x1080\n'* ]]
+fixture_pids=''
 
 nohup() { :; }
 wait_feeder() { channel_has_header "$DATA/feed" 44465243 48; }

@@ -56,6 +56,22 @@ commit "$revision"
 [[ $(config_value visual_path) == "$next_file" && -f "$next_file" && ! -e "$old_file" ]]
 printf '%s\n' 'Source commit rejected conflicts, active leases, missing media and a bad checksum'
 
+# A trial import retains the working source until output startup is verified.
+touch "$old_file"
+next_revision=$(file_sha256 "$SOURCE_CONFIG")
+prepare "$old_file"
+trial_revision=$(file_sha256 "$stage")
+commit_source "$stage_name" "$next_revision" "$trial_revision" retain
+[[ -f "$next_file" && -f "$old_file" ]]
+[[ $( (prune_source "$next_revision" "$next_file" '') || true) == *source_config_conflict* ]]
+stop_all() { echo stopped >> "$fixture/recoveries"; }
+prepare "$next_file"
+restore_digest=$(file_sha256 "$stage")
+[[ $( (commit_source "$stage_name" "$next_revision" "$restore_digest" rollback) || true) == *source_config_conflict* ]]
+[[ ! -e "$fixture/recoveries" && -f "$next_file" ]]
+commit_source "$stage_name" "$trial_revision" "$restore_digest" rollback
+[[ $(cat "$fixture/recoveries") == stopped && -f "$next_file" && ! -e "$old_file" ]]
+
 find_feed_pid() { return 1; }
 hook_pid() { return 1; }
 camera_runtime_state() { printf '%s\n' stock; }

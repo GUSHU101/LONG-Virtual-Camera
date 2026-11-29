@@ -52,9 +52,9 @@ bool parse_scheme(const char* url, const char* prefix, const char** out_path)
 extern "C" int cr_feed_run_tcp_h264(int port); // tcp_h264_feed.cpp
 extern "C" int cr_feed_run_tcp_nv21(int port); // compatibility receiver
 extern "C" int cr_feed_run_tcp_pcm(int port);  // tcp_pcm_feed.cpp
-extern "C" int cr_feed_run_file_video(const char* path);
+extern "C" int cr_feed_run_file_video(const char* path, bool probe_only);
 extern "C" int cr_feed_run_file_nv21(const char* path);
-extern "C" int cr_feed_run_file_audio(const char* path);
+extern "C" int cr_feed_run_file_audio(const char* path, bool probe_only);
 #if defined(CR_FEED_ENABLE_RTMP_DIRECT)
 extern "C" int cr_feed_run_rtmp_pull(const char* url, int video_enabled, int audio_enabled);
 #endif
@@ -176,7 +176,8 @@ extern "C" __attribute__((visibility("default" /*OBF_SKIP*/))) int cr_feed_run(c
       }
       return cr_feed_run_tcp_pcm(port);
     }
-    if (parse_scheme(feed_url, OBF("file_video:").c_str(), &arg))
+    const bool probe_video = parse_scheme(feed_url, "probe_video:", &arg);
+    if (probe_video || parse_scheme(feed_url, OBF("file_video:").c_str(), &arg))
     {
       std::string path;
       if (!trusted_local_media_path(arg, path))
@@ -184,7 +185,7 @@ extern "C" __attribute__((visibility("default" /*OBF_SKIP*/))) int cr_feed_run(c
         LOGE(OBF("file_video source is outside the managed media directory").c_str());
         return -1;
       }
-      return cr_feed_run_file_video(path.c_str());
+      return cr_feed_run_file_video(path.c_str(), probe_video);
     }
     if (parse_scheme(feed_url, OBF("file_nv21:").c_str(), &arg))
     {
@@ -196,7 +197,8 @@ extern "C" __attribute__((visibility("default" /*OBF_SKIP*/))) int cr_feed_run(c
       }
       return cr_feed_run_file_nv21(path.c_str());
     }
-    if (parse_scheme(feed_url, OBF("file_audio:").c_str(), &arg))
+    const bool probe_audio = parse_scheme(feed_url, "probe_audio:", &arg);
+    if (probe_audio || parse_scheme(feed_url, OBF("file_audio:").c_str(), &arg))
     {
       std::string path;
       if (!trusted_local_media_path(arg, path))
@@ -204,7 +206,7 @@ extern "C" __attribute__((visibility("default" /*OBF_SKIP*/))) int cr_feed_run(c
         LOGE(OBF("file_audio source is outside the managed media directory").c_str());
         return -1;
       }
-      return cr_feed_run_file_audio(path.c_str());
+      return cr_feed_run_file_audio(path.c_str(), probe_audio);
     }
 
 #if defined(CR_FEED_ENABLE_RTMP_DIRECT)

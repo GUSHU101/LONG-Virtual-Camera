@@ -258,20 +258,30 @@ channel_has_header() {
     [ "$(read_u32_hex "$1" "$3")" = "00000001" ]
 }
 
-video_frame_size() {
-  # Read the video geometry and readiness from the same header snapshot.
-  # Offsets are shared with cr_feed_header (v3).
-  od -An -v -t u4 -N 52 "$DATA/feed" 2>/dev/null |
-    awk '{
+video_frame_status() {
+  # The v4 header appends CLOCK_BOOTTIME milliseconds. /proc/uptime uses
+  # the same clock and truncates to centiseconds.
+  od -An -v -t u4 -N 72 "$DATA/feed" 2>/dev/null |
+    awk -v uptime_file="$PROC_ROOT/uptime" '
+    {
       for (i = 1; i <= NF; ++i) words[++n] = $i
     }
     END {
-      if (n != 13 || words[1] != 1145459267 || words[2] != 3 || words[13] != 1 ||
+      if ((getline uptime < uptime_file) <= 0) exit 1
+      split(uptime, fields, " ")
+      now = fields[1] * 1000
+      if (!now || n != 18 || words[1] != 1145459267 || words[2] != 4 || words[13] != 1 ||
           (words[11] == 0 && words[12] == 0)) exit 1
       w = words[3]; h = words[4]
       if (w < 16 || h < 16 || w > 3840 || h > 3840 || w % 2 || h % 2 ||
           w * h > 8294400 || words[5] != w || words[6] != w * h * 3 / 2) exit 1
-      printf "%dx%d\n", w, h
+      published = words[17] + words[18] * 4294967296
+      if (!published || published > now + 10) exit 1
+      if (now - published > 2000) {
+        print "stalled"
+      } else {
+        printf "%dx%d\n", w, h
+      }
     }'
 }
 
@@ -608,7 +618,9 @@ managed_media_path() (
 )
 
 commit_source() (
-  [ "$#" = 3 ] || fail "invalid_source_commit"
+  [ "$#" -ge 3 ] && [ "$#" -le 4 ] || fail "invalid_source_commit"
+  source_mode=${4:-}
+  case "$source_mode" in ''|retain|rollback) ;; *) fail "invalid_source_commit" ;; esac
   source_name=$1
   case "$source_name" in .source-config-* ) ;; *) fail "invalid_source_commit" ;; esac
   source_suffix=${source_name#.source-config-}
@@ -616,9 +628,6 @@ commit_source() (
   valid_sha256 "$2" && valid_sha256 "$3" || fail "invalid_source_commit"
   source_stage=$CONTROL/$source_name
 
-  if has_mode_markers || [ "$(feeder_runtime_state)" != idle ]; then
-    fail "source_runtime_active"
-  fi
   [ -f "$source_stage" ] && [ ! -L "$source_stage" ] ||
     fail "source_stage_missing"
   [ "$(file_sha256 "$source_stage")" = "$3" ] || fail "source_stage_checksum"
@@ -629,6 +638,10 @@ commit_source() (
     source_current=$(printf 'schema=2\n' | file_sha256) || fail "source_config_unreadable"
   fi
   [ "$source_current" = "$2" ] || fail "source_config_conflict"
+  if [ "$source_mode" != rollback ] &&
+     { has_mode_markers || [ "$(feeder_runtime_state)" != idle ]; }; then
+    fail "source_runtime_active"
+  fi
 
   next_visual=$(config_value visual_path "$source_stage") || fail "source_stage_invalid"
   next_audio=$(config_value audio_path "$source_stage") || fail "source_stage_invalid"
@@ -645,15 +658,23 @@ commit_source() (
   done
   chown 0:0 "$source_stage" && chmod 0600 "$source_stage" ||
     fail "source_stage_permissions"
+  if [ "$source_mode" = rollback ]; then
+    stop_all || fail "source_rollback_recovery_failed"
+  fi
   mv -f "$source_stage" "$SOURCE_CONFIG" || fail "source_config_commit_failed"
 
-  # Keep cleanup in the same transaction so concurrent readers never commit a
-  # config which references an earlier, already removed media file.
-  if [ "$old_visual" != "$next_visual" ] && managed_media_path visual "$old_visual"; then
-    rm -f "$old_visual" 2>/dev/null || true
+  # The caller may first need to prove that the active outputs can be restored.
+  [ "$source_mode" = retain ] || prune_source "$3" "$old_visual" "$old_audio"
+)
+
+prune_source() (
+  [ "$#" = 3 ] && valid_sha256 "$1" || fail "invalid_source_commit"
+  [ "$(file_sha256 "$SOURCE_CONFIG")" = "$1" ] || fail "source_config_conflict"
+  if managed_media_path visual "$2" && [ "$2" != "$(config_value visual_path)" ]; then
+    rm -f "$2" 2>/dev/null || true
   fi
-  if [ "$old_audio" != "$next_audio" ] && managed_media_path audio "$old_audio"; then
-    rm -f "$old_audio" 2>/dev/null || true
+  if managed_media_path audio "$3" && [ "$3" != "$(config_value audio_path)" ]; then
+    rm -f "$3" 2>/dev/null || true
   fi
 )
 
@@ -1075,7 +1096,14 @@ print_status() {
     local_audio_url >/dev/null 2>&1 && audio_source_ready=1 || audio_source_ready=0
     find_feed_pid "--role audio" >/dev/null 2>&1 && audio_feed=1 || audio_feed=0
   fi
-  [ "$video_feed" = "1" ] && channel_has_header "$DATA/feed" 44465243 48 && video_channel=1 || video_channel=0
+  frame_status=
+  if [ "$video_feed" = "1" ]; then
+    frame_status=$(video_frame_status) || frame_status=
+  fi
+  case "$frame_status" in
+    *x*) video_channel=1 ;;
+    *) video_channel=0 ;;
+  esac
   [ "$audio_feed" = "1" ] && channel_has_header "$DATA/audio" 55415243 36 && audio_channel=1 || audio_channel=0
   camera_hook=$(hook_pid cameraserver "$CAM_READY" 2>/dev/null || true)
   audio_hook=$(hook_pid audioserver "$AUD_READY" 2>/dev/null || true)
@@ -1112,8 +1140,10 @@ print_status() {
   say "video_feeder_ready=$video_feed"
   say "audio_feeder_ready=$audio_feed"
   say "video_channel_ready=$video_channel"
-  if [ "$video_channel" = "1" ] && frame_size=$(video_frame_size); then
-    say "video_frame_size=$frame_size"
+  if [ "$video_channel" = "1" ]; then
+    say "video_frame_size=$frame_status"
+  elif [ "$frame_status" = stalled ]; then
+    say "video_channel_stalled=1"
   fi
   say "audio_channel_ready=$audio_channel"
   say "camera_hook_ready=$camera_hook_ready"
@@ -1151,6 +1181,11 @@ case "$action" in
     acquire_lock
     shift
     commit_source "$@" || exit 1
+    ;;
+  prune-source)
+    acquire_lock
+    shift
+    prune_source "$@" || exit 1
     ;;
   uninstall)
     acquire_lock

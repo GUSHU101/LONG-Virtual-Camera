@@ -765,6 +765,7 @@ public final class MainActivity extends Activity
             else if (!state.visualSourceReady) heading = R.string.overview_select_source;
             else if (!state.cameraEnabled && !state.photoEnabled) heading = R.string.overview_standby;
             else if (!state.cameraHookReady) heading = R.string.overview_waiting_hook;
+            else if (state.videoChannelStalled) heading = R.string.overview_video_stalled;
             else if (!state.videoFeederReady || state.videoFrameSize.isEmpty()) heading = R.string.overview_waiting_frames;
             else if (!state.videoInputMinimumMet) heading = R.string.overview_below_video_minimum;
             else heading = R.string.overview_ready;
@@ -772,6 +773,7 @@ public final class MainActivity extends Activity
         overviewState.setText(heading);
         boolean awaitingOutput = heading == R.string.overview_waiting_hook
                 || heading == R.string.overview_waiting_frames
+                || heading == R.string.overview_video_stalled
                 || heading == R.string.overview_below_video_minimum;
         boolean ready = heading == R.string.overview_ready;
         int badge = !verified ? R.string.studio_status_unknown
@@ -784,6 +786,8 @@ public final class MainActivity extends Activity
         if (heading == R.string.overview_below_video_minimum) {
             overviewDescription.setText(getString(R.string.video_below_minimum_detail,
                     state.videoFrameSize.replace("x", " × ")));
+        } else if (heading == R.string.overview_video_stalled) {
+            overviewDescription.setText(R.string.overview_video_stalled_detail);
         } else {
             overviewDescription.setText(!verified ? R.string.studio_state_description
                     : ready ? R.string.studio_ready_hint
@@ -925,6 +929,7 @@ public final class MainActivity extends Activity
         if (!state.videoFeederReady) return state.visualUsesObs()
                 ? "等待启动电脑拉流" : "等待本地媒体解码器";
         if (!state.cameraHookReady) return "等待 cameraserver hook";
+        if (state.videoChannelStalled) return getString(R.string.overview_video_stalled_detail);
         if (!state.videoChannelReady) return state.visualUsesObs()
                 ? "等待新的 OBS H.264 帧，当前使用原生画面" : "等待本地视频帧";
         if (state.videoFrameSize.isEmpty()) return getString(R.string.overview_waiting_frames);

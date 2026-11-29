@@ -4,8 +4,8 @@
  *   пишет NV21 кадры в triple-buffered slots, camhook читает последний
  *   опубликованный slot внутри cameraserver и подменяет YUV/BLOB buffers.
  *
- * ABI: the 64-byte header and v2 FHD slot positions are retained for v3.
- * The larger slots follow the FHD region in the same file.
+ * ABI v4 appends the publication time. Existing ownership fields keep their
+ * offsets so a feeder can recover a stopped v2/v3 writer during upgrade.
  */
 
 #pragma once
@@ -20,6 +20,9 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __ANDROID__
+#include <time.h>
+#endif
 #ifdef __cplusplus
 extern "C"
 {
@@ -47,12 +50,26 @@ extern "C"
     atomic_uint channel_state;
     // Zero = free, CR_FEED_SLOT_WRITER = producer owns it, otherwise the
     // value is the number of camera callbacks currently reading this slot.
-    atomic_uint slot_state[3]; // keeps total size = 64 bytes
+    atomic_uint slot_state[3];
+    atomic_ullong published_boottime_ms;
   } cr_feed_header;
 
-  _Static_assert(sizeof(cr_feed_header) == 64, "header must stay 64 bytes");
+  _Static_assert(sizeof(cr_feed_header) == 72, "v4 header must stay 72 bytes");
   _Static_assert(offsetof(cr_feed_header, channel_state) == 48,
                  "host pass-through command depends on channel_state offset");
+  _Static_assert(offsetof(cr_feed_header, published_boottime_ms) == 64,
+                 "controller reads publication time at offset 64");
+  #define CR_FEED_STALE_MS 2000ull
+
+#ifdef __ANDROID__
+static inline uint64_t cr_feed_boottime_ms(void)
+{
+  struct timespec now;
+  if (clock_gettime(CLOCK_BOOTTIME, &now) != 0)
+    return 0;
+  return (uint64_t) now.tv_sec * 1000ull + (uint64_t) now.tv_nsec / 1000000ull;
+}
+#endif
 
 #ifndef CR_CHANNEL_STATE_NONE
 #define CR_CHANNEL_STATE_NONE 0u
@@ -128,6 +145,7 @@ static inline int cr_feed_ownership_layout_valid(const cr_feed_header* h)
     return 0;
   const uint32_t version = __atomic_load_n(&h->version, __ATOMIC_ACQUIRE);
   return (version == CR_FEED_SHM_VERSION_FHD ||
+          version == CR_FEED_SHM_VERSION_UHD ||
           version == CR_FEED_SHM_VERSION) &&
          __atomic_load_n(&h->num_slots, __ATOMIC_ACQUIRE) ==
              CR_FEED_NUM_SLOTS;
@@ -178,7 +196,7 @@ static inline uint32_t cr_feed_next_generation(uint32_t previous)
   return next == 0u ? 1u : next;
 }
 
-static inline uint64_t cr_feed_publish(cr_feed_header* h, uint32_t slot)
+static inline uint64_t cr_feed_publish(cr_feed_header* h, uint32_t slot, uint64_t now_ms)
 {
   // Keep the writer token until every publication field is final. Index must
   // precede sequence: a reader that acquires the new sequence then also sees
@@ -188,6 +206,7 @@ static inline uint64_t cr_feed_publish(cr_feed_header* h, uint32_t slot)
   uint64_t sequence = atomic_load_explicit(&h->frame_counter, memory_order_relaxed) + 1ull;
   if (sequence == 0ull)
     sequence = 1ull;
+  atomic_store_explicit(&h->published_boottime_ms, now_ms, memory_order_relaxed);
   atomic_store_explicit(&h->write_index, slot, memory_order_release);
   atomic_store_explicit(&h->frame_counter, sequence, memory_order_release);
   atomic_store_explicit(&h->slot_state[slot], 0u, memory_order_release);
