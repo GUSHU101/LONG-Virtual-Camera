@@ -172,28 +172,38 @@ final class RootProxyController {
         return new Observation("download_invalid", 0, false);
     }
 
-    Observation locate(ProxyProfile profile, long generation) throws Exception {
+    Observation locateProfile(ProxyProfile profile, long generation) throws Exception {
         if (stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
         String controller = install();
         String fence = readFence();
         if (fence == null) return new Observation("unknown", 0, false);
         return tryGatewayDns(profile, true, generation, resolver -> {
             byte[] config = profile.config(false, resolver).toString().getBytes(StandardCharsets.UTF_8);
-            RootShell.Result result = invokeResult(controller, "location " + fence, config);
-            String status = resultCode(result);
-            if (!"located".equals(status)) return new Observation(status, 0, false);
-            for (String line : result.output.split("\\R")) {
-                if (line.startsWith("proxy_location=")) {
-                    try {
-                        ProxyLocation location = ProxyLocation.parse(line.substring("proxy_location=".length()));
-                        return new Observation(status, 0, false, null, location);
-                    } catch (IllegalArgumentException | JSONException ignored) {
-                        break;
-                    }
+            return locationResult(invokeResult(controller, "location " + fence + " profile", config));
+        });
+    }
+
+    Observation locateTun(long generation) throws Exception {
+        String fence = readFence();
+        if (stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
+        if (fence == null) return new Observation("location_route_unverified", 0, false);
+        return locationResult(inspectResult("location " + fence + " tun", null));
+    }
+
+    private static Observation locationResult(RootShell.Result result) {
+        String status = resultCode(result);
+        if (!"located".equals(status)) return new Observation(status, 0, false);
+        for (String line : result.output.split("\\R")) {
+            if (line.startsWith("proxy_location=")) {
+                try {
+                    ProxyLocation location = ProxyLocation.parse(line.substring("proxy_location=".length()));
+                    return new Observation(status, 0, false, null, location);
+                } catch (IllegalArgumentException | JSONException ignored) {
+                    break;
                 }
             }
-            return new Observation("location_invalid", 0, false);
-        });
+        }
+        return new Observation("location_invalid", 0, false);
     }
 
     private Observation tryGatewayDns(ProxyProfile profile, boolean probe, long generation, DnsAttempt attempt) throws Exception {
@@ -253,7 +263,7 @@ final class RootProxyController {
         String path = DIR + "/controller-" + sha + ".sh";
         String command = TRUSTED + " || exit 1; "
                 + verify(path, sha) + " || exit 1; exec sh " + path + " " + action;
-        if (input == null) return shell.execute(command, 20);
+        if (input == null) return shell.execute(command, action.startsWith("location ") ? 26 : 20);
         int seconds = 24;
         if (action.startsWith("start ")) seconds = 58;
         else if (action.startsWith("verify ")) seconds = 34;

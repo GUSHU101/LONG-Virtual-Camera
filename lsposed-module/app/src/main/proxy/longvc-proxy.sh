@@ -410,7 +410,7 @@ download_probe() {
 location_probe() {
     if (
         set -o pipefail
-        timeout -k 0.2 8 "$BIN" tools fetch -c "$probe" -o upstream -- 'https://get.geojs.io/v1/ip/geo.json' \
+        timeout -k 0.2 8 "$BIN" tools fetch -c "$probe" -o "$1" -- 'https://get.geojs.io/v1/ip/geo.json' \
             2> "$probe.error" | head -c 4097 > "$probe.body"
     ); then result=0; else result=$?; fi
     bytes=$(wc -c < "$probe.body")
@@ -456,14 +456,53 @@ check_config() {
     }
 }
 
+write_tun_probe_config() {
+    case "$1" in
+        system) dns_server='{"type":"local","tag":"probe-dns"}' ;;
+        https) dns_server='{"type":"https","tag":"probe-dns","server":"1.1.1.1","path":"/dns-query","detour":"tun-check","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}' ;;
+        *) return 1 ;;
+    esac
+    printf '{"log":{"disabled":true},"dns":{"servers":[%s]},"route":{"default_domain_resolver":"probe-dns"},"outbounds":[{"type":"direct","tag":"tun-check","bind_interface":"lvcproxy0"}]}\n' "$dns_server" > "$probe"
+}
+
 tun_probe() {
-    printf '%s\n' '{"log":{"disabled":true},"dns":{"servers":[{"type":"local","tag":"system"}]},"route":{"default_domain_resolver":"system"},"outbounds":[{"type":"direct","tag":"tun-check","bind_interface":"lvcproxy0"}]}' > "$probe"
+    write_tun_probe_config system || { reason=io; return 1; }
     if fetch "$probe" tun-check "$1"; then return 0; fi
     [ "$reason" = dns_failed ] || return 1
     # A network with broken system DNS can still resolve the test target through
     # the active TUN. The HTTPS resolver also dials through that interface.
-    printf '%s\n' '{"log":{"disabled":true},"dns":{"servers":[{"type":"https","tag":"probe-dns","server":"1.1.1.1","path":"/dns-query","detour":"tun-check","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}]},"route":{"default_domain_resolver":"probe-dns"},"outbounds":[{"type":"direct","tag":"tun-check","bind_interface":"lvcproxy0"}]}' > "$probe"
+    write_tun_probe_config https || { reason=io; return 1; }
     fetch "$probe" tun-check "$1"
+}
+
+location_tun_ready() {
+    current_session && [ "$(cat start.epoch 2>/dev/null)" = "$operation_fence" ] && running && route_ready
+}
+
+lookup_location() {
+    case "$1" in
+        tun)
+            location_tun_ready || fail location_route_unverified
+            location_session=$session
+            write_tun_probe_config https || fail io
+            fetched=0
+            location_probe tun-check || fetched=1
+            cancelled && fail cancelled
+            location_tun_ready && [ "$session" = "$location_session" ] || fail location_route_changed
+            [ "$fetched" -eq 0 ] || fail "$reason"
+            ;;
+        profile)
+            cat > "$probe"
+            if current_session || running; then fail location_route_changed; fi
+            location_probe upstream || fail "$reason"
+            cancelled && fail cancelled
+            if current_session || running; then fail location_route_changed; fi
+            ;;
+        *) fail invalid_configuration ;;
+    esac
+    encoded=$(base64 "$probe.body" | tr -d '\r\n')
+    [ -n "$encoded" ] || fail location_invalid
+    printf 'proxy_location=%s\nproxy=located\n' "$encoded"
 }
 
 health_state() {
@@ -702,12 +741,7 @@ case "$action" in
             printf 'proxy_speed=%s\n' "$(cat "$probe.ms")"
             echo proxy=downloaded
         elif [ "$action" = location ]; then
-            cat > "$probe"
-            location_probe || fail "$reason"
-            cancelled && fail cancelled
-            encoded=$(base64 "$probe.body" | tr -d '\r\n')
-            [ -n "$encoded" ] || fail location_invalid
-            printf 'proxy_location=%s\nproxy=located\n' "$encoded"
+            lookup_location "${3:-profile}"
         else
             cat > "$probe"
             probe_with_cancellation fetch "$probe" upstream "$url" || fail "$reason"

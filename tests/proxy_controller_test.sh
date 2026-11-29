@@ -122,9 +122,23 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "tools")) {
         const char *location = getenv("LOCATION_CASE");
         if (location && !strcmp(argv[argc - 1], "https://get.geojs.io/v1/ip/geo.json")) {
+            if (!strcmp(location, "tun") || !strcmp(location, "tun-changed")) {
+                char config[1024];
+                FILE *probe = argc == 9 ? fopen(argv[4], "r") : NULL;
+                if (!probe || !fgets(config, sizeof(config), probe)) return 2;
+                fclose(probe);
+                if (strcmp(argv[6], "tun-check") || !strstr(config, "\"bind_interface\":\"lvcproxy0\"") ||
+                    !strstr(config, "\"detour\":\"tun-check\"")) return 2;
+                if (!strcmp(location, "tun-changed")) {
+                    FILE *epoch = fopen("start.epoch", "w");
+                    if (!epoch) return 2;
+                    fputs("changed\n", epoch);
+                    fclose(epoch);
+                }
+            }
             if (!strcmp(location, "oversized")) {
                 for (int i = 0; i < 5000; i++) putchar('x');
-            } else if (!strcmp(location, "valid")) {
+            } else if (!strcmp(location, "valid") || !strcmp(location, "tun") || !strcmp(location, "tun-changed")) {
                 puts("{\"latitude\":\"37.4056\",\"longitude\":\"-122.0775\"}");
             }
             return 0;
@@ -169,6 +183,7 @@ expected=$(printf '%s\n' '{"latitude":"37.4056","longitude":"-122.0775"}' | base
 [[ $location == "proxy_location=$expected"$'\n'proxy=located ]]
 [[ $(printf '{}' | LOCATION_CASE=oversized control location || true) == proxy=location_invalid ]]
 [[ $(printf '{}' | LOCATION_CASE=empty control location || true) == proxy=location_invalid ]]
+[[ $(LOCATION_CASE=tun control location "$(control fence)" tun || true) == proxy=location_route_unverified ]]
 speed_result=$(printf '{}' | SPEED_CASE=full control download)
 [[ $speed_result =~ ^proxy_speed=[0-9]+:[1-9][0-9]*$'\n'proxy=downloaded$ ]]
 [[ $(printf '{}' | SPEED_CASE=short control download || true) == proxy=download_invalid ]]
@@ -235,6 +250,12 @@ printf 'stale\n' > "$root/start.epoch"
 printf 'recovery_retrying\n' > "$root/last_recovery"
 [[ $(NETWORK=ready control status) == proxy=recovery_retrying ]]
 rm "$root/start.epoch" "$root/last_recovery"
+printf '%s\n' "$fence" > "$root/start.epoch"
+[[ $(NETWORK=ready LOCATION_CASE=tun control location "$fence" tun) == "proxy_location=$expected"$'\n'proxy=located ]]
+[[ $(printf '{}' | NETWORK=ready LOCATION_CASE=valid control location "$fence" profile || true) == proxy=location_route_changed ]]
+[[ $(NETWORK=partial LOCATION_CASE=tun control location "$fence" tun || true) == proxy=location_route_unverified ]]
+[[ $(NETWORK=ready LOCATION_CASE=tun-changed control location "$fence" tun || true) == proxy=location_route_changed ]]
+printf '%s\n' "$fence" > "$root/start.epoch"
 ticket=ed7f0a27-a9ff-4f14-b62e-52d52bfea0a5
 mkdir "$root/download-$ticket"
 touch "$root/download-$ticket/cancelled"

@@ -47,6 +47,7 @@ import java.net.URL;
 import java.net.UnknownHostException;
 import java.util.Date;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Callable;
@@ -97,6 +98,7 @@ public final class ProxyActivity extends Activity {
     private RootProxyController.DownloadRequest speedRequest;
     private ProxyLocation exitLocation;
     private boolean locating;
+    private boolean locationQueued;
     private boolean hasSavedProfile;
     private boolean restoringProfile;
     private boolean busy;
@@ -110,17 +112,31 @@ public final class ProxyActivity extends Activity {
     private int operationId;
     private int routeRevision;
     private int upstreamRevision;
+    private int locationRevision;
+    private int locationRequestRevision;
     private ConnectivityManager connectivity;
+    private Network defaultNetwork;
+    private LinkProperties defaultLinks;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refreshNetwork = this::checkStatus;
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
-        @Override public void onAvailable(Network network) { networkChanged(); }
-        @Override public void onLost(Network network) { networkChanged(); }
-        @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) { networkChanged(); }
+        @Override public void onAvailable(Network network) { updateDefaultNetwork(network, null); }
+        @Override public void onLost(Network network) {
+            if (network.equals(defaultNetwork)) updateDefaultNetwork(null, null);
+        }
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+            if (network.equals(defaultNetwork)) updateDefaultNetwork(network, properties);
+        }
     };
 
-    private void networkChanged() {
+    private void updateDefaultNetwork(Network network, LinkProperties links) {
         if (connectivity == null) return;
+        boolean sameNetwork = Objects.equals(defaultNetwork, network);
+        if (!sameNetwork || (defaultLinks != null && links != null && !defaultLinks.equals(links))) {
+            if (exitLocation != null || locating) invalidateExitLocation(R.string.proxy_location_network_changed);
+        }
+        defaultNetwork = network;
+        if (!sameNetwork || links != null) defaultLinks = links;
         main.removeCallbacks(refreshNetwork);
         main.postDelayed(refreshNetwork, 1200);
     }
@@ -129,7 +145,11 @@ public final class ProxyActivity extends Activity {
     protected void onStart() {
         super.onStart();
         connectivity = getSystemService(ConnectivityManager.class);
-        if (connectivity != null) connectivity.registerDefaultNetworkCallback(networkCallback, main);
+        if (connectivity != null) {
+            Network network = connectivity.getActiveNetwork();
+            updateDefaultNetwork(network, network == null ? null : connectivity.getLinkProperties(network));
+            connectivity.registerDefaultNetworkCallback(networkCallback, main);
+        }
         checkStatus();
     }
 
@@ -139,6 +159,8 @@ public final class ProxyActivity extends Activity {
         connectivity = null;
         routeRevision++;
         refreshRequested = false;
+        locationQueued = false;
+        if (locating) invalidateExitLocation(locationIdle());
         main.removeCallbacks(refreshNetwork);
         super.onStop();
     }
@@ -203,7 +225,7 @@ public final class ProxyActivity extends Activity {
         panel.addView(header);
         locationStatus = result(panel);
         locationStatus.setId(R.id.proxy_location_status);
-        locationStatus.setText(R.string.proxy_location_idle);
+        locationStatus.setText(locationIdle());
         locationStatus.setVisibility(View.VISIBLE);
         locationCoordinates = result(panel);
         locationCoordinates.setId(R.id.proxy_location_coordinates);
@@ -477,35 +499,65 @@ public final class ProxyActivity extends Activity {
     }
 
     private void lookupExitLocation() {
-        if (locating || restoringProfile || stopping) return;
-        ProxyProfile profile = profile(locationStatus);
-        if (profile == null) return;
+        if (restoringProfile || starting || stopping || recoveryRequired) return;
+        if (locating) {
+            if (locationRequestRevision != locationRevision) locationQueued = true;
+            return;
+        }
+        boolean throughTun = proxyRunning;
+        ProxyProfile profile = throughTun ? null : profile(locationStatus);
+        if (!throughTun && profile == null) return;
         locating = true;
         lookupLocation.setEnabled(false);
         clearExitLocation(R.string.proxy_location_loading);
-        int revision = upstreamRevision;
+        int revision = locationRevision;
+        locationRequestRevision = revision;
         long generation = RootProxyController.submissionGeneration();
         LOCATION_WORKER.execute(() -> {
-            RootProxyController.Observation observation = observe(() -> controller.locate(profile, generation));
+            RootProxyController.Observation observation = observe(() -> throughTun
+                    ? controller.locateTun(generation) : controller.locateProfile(profile, generation));
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 locating = false;
-                lookupLocation.setEnabled(!restoringProfile && !stopping);
-                if (revision != upstreamRevision) return;
-                ProxyLocation place = observation.location();
-                if (place == null) {
-                    showResult(locationStatus, observation, 0);
-                    return;
+                setButtons(!busy);
+                if (connectivity == null) return;
+                if (revision == locationRevision) {
+                    showExitLocation(observation, throughTun);
+                    if ("location_route_changed".equals(observation.code())) checkStatus();
                 }
-                exitLocation = place;
-                String area = place.area().isEmpty() ? getString(R.string.proxy_location_ready) : place.area();
-                if (place.accuracyKm() > 0) area += "\n" + getString(R.string.proxy_location_accuracy, place.accuracyKm());
-                locationStatus.setText(area);
-                locationCoordinates.setText(getString(R.string.proxy_location_value, place.coordinates()));
-                locationCoordinates.setVisibility(View.VISIBLE);
-                copyLocation.setVisibility(View.VISIBLE);
+                if (locationQueued) {
+                    locationQueued = false;
+                    lookupExitLocation();
+                }
             });
         });
+    }
+
+    private void showExitLocation(RootProxyController.Observation observation, boolean throughTun) {
+        ProxyLocation place = observation.location();
+        if (place == null) {
+            showResult(locationStatus, observation, 0);
+            return;
+        }
+        exitLocation = place;
+        String time = DateFormat.getTimeFormat(this).format(new Date());
+        String details = getString(throughTun ? R.string.proxy_location_from_tun : R.string.proxy_location_from_profile, time);
+        if (!place.area().isEmpty()) details += "\n" + place.area();
+        if (place.accuracyKm() > 0) details += "\n" + getString(R.string.proxy_location_accuracy, place.accuracyKm());
+        locationStatus.setText(details);
+        locationCoordinates.setText(getString(R.string.proxy_location_value, place.coordinates()));
+        locationCoordinates.setVisibility(View.VISIBLE);
+        copyLocation.setVisibility(View.VISIBLE);
+    }
+
+    private int locationIdle() {
+        return proxyRunning ? R.string.proxy_location_idle_tun : R.string.proxy_location_idle_profile;
+    }
+
+    private void invalidateExitLocation(int status) {
+        locationRevision++;
+        locationQueued = false;
+        clearExitLocation(status);
     }
 
     private void clearExitLocation(int status) {
@@ -715,7 +767,7 @@ public final class ProxyActivity extends Activity {
     private void upstreamChanged() {
         if (restoringProfile) return;
         upstreamRevision++;
-        clearExitLocation(R.string.proxy_location_idle);
+        if (!proxyRunning) invalidateExitLocation(locationIdle());
         if (speedRequest != null) cancelSpeed(R.string.proxy_speed_cancelling);
         else speedResult.setVisibility(View.GONE);
         diagnosticResult.setVisibility(View.GONE);
@@ -754,7 +806,10 @@ public final class ProxyActivity extends Activity {
         }
         int id = ++operationId;
         int revision = upstreamRevision;
-        if (target == controlResult) routeRevision++;
+        if (target == controlResult) {
+            routeRevision++;
+            invalidateExitLocation(locationIdle());
+        }
         RootProxyController.DownloadRequest request = target == speedResult ? speedRequest : null;
         stopping = recovery;
         busy = true;
@@ -789,9 +844,11 @@ public final class ProxyActivity extends Activity {
                 setButtons(true);
                 if (request != null && request.isCancelled()) speedResult.setText(R.string.proxy_cancelled);
                 else showResult(target, observation, elapsed);
-                if (connectivity != null && revision == upstreamRevision && !recovery
-                        && (status.startsWith("response") || (target == controlResult && ("routed".equals(status) || status.startsWith("verified")))
-                        || (observation.speed() != null && request != null && !request.isCancelled()))) {
+                boolean startedTun = target == controlResult && !recovery
+                        && ("routed".equals(status) || status.startsWith("verified"));
+                boolean testedProfile = revision == upstreamRevision && (status.startsWith("response")
+                        || (observation.speed() != null && request != null && !request.isCancelled()));
+                if (connectivity != null && (startedTun || testedProfile)) {
                     lookupExitLocation();
                 }
             });
@@ -838,6 +895,8 @@ public final class ProxyActivity extends Activity {
     }
 
     private void updateProxyState(String status) {
+        boolean wasRunning = proxyRunning;
+        boolean wasRecovering = recoveryRequired;
         switch (status) {
             case "routed", "verified", "verified_cloudflare", "verified_google", "route_unverified", "healthy",
                     "health_conflict", "health_conflict_unknown", "health_dns_failed", "health_probe_failed", "already_running" -> {
@@ -852,6 +911,11 @@ public final class ProxyActivity extends Activity {
             default -> { }
         }
         proxySwitch.setChecked(proxyRunning);
+        if (wasRunning != proxyRunning || wasRecovering != recoveryRequired) {
+            invalidateExitLocation(locationIdle());
+        } else if (proxyRunning && (exitLocation != null || locating) && "route_unverified".equals(status)) {
+            invalidateExitLocation(R.string.proxy_location_route_unverified);
+        }
     }
 
     static int statusText(String status) {
@@ -888,6 +952,8 @@ public final class ProxyActivity extends Activity {
             case "timeout", "probe_timeout" -> R.string.proxy_timeout;
             case "download_invalid" -> R.string.proxy_download_invalid;
             case "location_invalid" -> R.string.proxy_location_invalid;
+            case "location_route_changed" -> R.string.proxy_location_route_changed;
+            case "location_route_unverified" -> R.string.proxy_location_route_unverified;
             case "connection_failed" -> R.string.proxy_connection_failed;
             case "invalid_configuration" -> R.string.proxy_invalid;
             case "auth_failed" -> R.string.proxy_auth_failed;
@@ -909,7 +975,7 @@ public final class ProxyActivity extends Activity {
         boolean ready = enabled && !restoringProfile;
         for (Button button : new Button[]{test, appTest, save}) button.setEnabled(ready);
         refresh.setEnabled(!readingStatus);
-        lookupLocation.setEnabled(!restoringProfile && !locating && !stopping);
+        lookupLocation.setEnabled(!restoringProfile && !locating && !starting && !stopping && !recoveryRequired);
         speed.setText(speedRequest == null ? R.string.proxy_speed : R.string.proxy_speed_cancel);
         speed.setEnabled(speedRequest == null ? ready : !speedRequest.isCancelled() && !stopping);
         verify.setEnabled(ready && proxyRunning);
