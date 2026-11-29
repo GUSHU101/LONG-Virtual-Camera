@@ -21,7 +21,8 @@ extern "C"
 // Version 3 keeps the v2 header and FHD slots, followed by UHD slots.
 #define CR_FEED_SHM_VERSION_FHD 2
 #define CR_FEED_SHM_VERSION_UHD 3
-#define CR_FEED_SHM_VERSION 4
+#define CR_FEED_SHM_VERSION_TIMESTAMPED 4
+#define CR_FEED_SHM_VERSION 5
 
 // NV21 remains the byte layout. These bits describe the decoded samples.
 // A zero format is the original contract (BT.601 limited range).

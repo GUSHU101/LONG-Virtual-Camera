@@ -96,21 +96,27 @@ int main(void)
   header.magic = CR_FEED_MAGIC;
   header.version = CR_FEED_SHM_VERSION;
   header.num_slots = CR_FEED_NUM_SLOTS;
-  assert(sizeof(header) == 72);
+  assert(sizeof(header) == 80);
   assert(offsetof(cr_feed_header, published_boottime_ms) == 64);
   assert(CR_FEED_MAX_WIDTH >= 3840u);
   assert(CR_FEED_MAX_HEIGHT >= 3840u);
   assert((uint64_t) 3840u * 2160u * 3u / 2u == CR_FEED_MAX_NV21_BYTES);
   assert(cr_feed_slot_offset(CR_FEED_FHD_SLOT_BYTES, 0) == sizeof(header));
-  const size_t fhd_end = cr_feed_slot_offset(CR_FEED_FHD_SLOT_BYTES, 2) +
+  const size_t fhd_end = cr_feed_slot_offset(CR_FEED_FHD_SLOT_BYTES, CR_FEED_NUM_SLOTS - 1) +
                          CR_FEED_FHD_SLOT_BYTES;
   assert(cr_feed_slot_offset(CR_FEED_FHD_SLOT_BYTES + 1, 0) == fhd_end);
-  assert(cr_feed_slot_offset(CR_FEED_MAX_NV21_BYTES, 2) + CR_FEED_MAX_NV21_BYTES ==
+  assert(cr_feed_slot_offset(CR_FEED_MAX_NV21_BYTES, CR_FEED_NUM_SLOTS - 1) + CR_FEED_MAX_NV21_BYTES ==
          CR_FEED_MAP_RESERVE);
+  header.num_slots = CR_FEED_LEGACY_SLOTS;
   header.version = CR_FEED_SHM_VERSION_FHD;
   assert(cr_feed_ownership_layout_valid(&header));
   header.version = CR_FEED_SHM_VERSION_UHD;
   assert(cr_feed_ownership_layout_valid(&header));
+  header.version = CR_FEED_SHM_VERSION_TIMESTAMPED;
+  atomic_store(cr_feed_slot_state(&header, 3), 23u); // bytes from the old raster
+  assert(cr_feed_ownership_layout_valid(&header));
+  cr_feed_recover_dead_writer(&header);
+  assert(atomic_load(cr_feed_slot_state(&header, 3)) == 0u);
   header.version = CR_FEED_SHM_VERSION;
 
   uint32_t slot1 = 0;
@@ -145,7 +151,7 @@ int main(void)
 
   // Reconnect recovery may clear only an abandoned writer token. A reader
   // pinned by cameraserver must remain visible to the next producer.
-  memset(&header.slot_state, 0, sizeof(header.slot_state));
+  cr_feed_reset_slot_states(&header);
   atomic_store(&header.slot_state[0], 1u);
   atomic_store(&header.slot_state[1], CR_FEED_SLOT_WRITER);
   atomic_store(&header.slot_state[2], 2u);
@@ -166,7 +172,7 @@ int main(void)
 
   // Four simultaneous callbacks may pin the same published frame. A writer
   // cannot claim it until every guard has left.
-  memset(&header.slot_state, 0, sizeof(header.slot_state));
+  cr_feed_reset_slot_states(&header);
   for (int i = 0; i < 4; ++i)
     assert(cr_feed_slot_try_read(&header, 1));
   assert(atomic_load(&header.slot_state[1]) == 4u);
@@ -182,7 +188,18 @@ int main(void)
 
   // Deterministic 100k-operation stress: readers are never decremented below
   // zero and a claimed writer never overlaps a reader count.
-  memset(&header.slot_state, 0, sizeof(header.slot_state));
+  cr_feed_reset_slot_states(&header);
+  header.num_slots = CR_FEED_NUM_SLOTS;
+  uint32_t pending[CR_FEED_NUM_SLOTS - 1];
+  for (uint32_t i = 0; i < CR_FEED_NUM_SLOTS - 1; ++i)
+  {
+    assert(cr_feed_claim_write(&header, 0, &pending[i]));
+    assert(!cr_feed_slot_try_read(&header, pending[i]));
+  }
+  assert(!cr_feed_claim_write(&header, 0, &blocked));
+  cr_feed_publish(&header, pending[0], 2000);
+  for (uint32_t i = 1; i < CR_FEED_NUM_SLOTS - 1; ++i)
+    cr_feed_abort_write(&header, pending[i]);
   uint32_t rng = 0x13579bdu;
   uint32_t held[CR_FEED_NUM_SLOTS] = {0};
   uint32_t current = 0;
@@ -211,7 +228,7 @@ int main(void)
       }
     }
     for (uint32_t i = 0; i < CR_FEED_NUM_SLOTS; ++i)
-      assert(atomic_load(&header.slot_state[i]) == held[i]);
+      assert(atomic_load(cr_feed_slot_state(&header, i)) == held[i]);
   }
   for (uint32_t slot = 0; slot < CR_FEED_NUM_SLOTS; ++slot)
     while (held[slot] != 0u)

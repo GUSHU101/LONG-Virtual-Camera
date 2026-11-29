@@ -405,7 +405,9 @@ bool play_session(int socket, const cr::media::RtmpAddress& address,
       pipe_started = false;
       seen_video_keyframe = false;
     }
-    if (!pipe.start(stream_w, stream_h, stream_color))
+    // The audio writer has its own clock. Keep existing A/V latency for
+    // sessions that explicitly use OBS audio until both can be paced together.
+    if (!pipe.start(stream_w, stream_h, stream_color, enable_audio ? 0 : stream_fps_hint))
     {
       LOGE(OBF("rtmp: H264DecodePipe.start(%dx%d) failed").c_str(), stream_w, stream_h);
       return false;
@@ -446,14 +448,16 @@ bool play_session(int socket, const cr::media::RtmpAddress& address,
       pipe.drain();
     if (now < audio_idle_until)
       audio_pipe.drain();
+    pipe.publish_due(Clock::now());
     update_track_readiness();
     if (publication_stalled)
       return std::nullopt;
-    return freshness.deadline();
+    return std::min(freshness.deadline(), pipe.playout_deadline());
   };
 
   while (!g_stop.load(std::memory_order_relaxed))
   {
+    pipe.publish_due(Clock::now());
     update_track_readiness();
     if (publication_stalled)
       break;
@@ -477,7 +481,7 @@ bool play_session(int socket, const cr::media::RtmpAddress& address,
         const cr::feed::DeadlineSocket::ReceiveIdle idle{
             std::max(video_idle_until, audio_idle_until), [](void* context) noexcept {
               return (*static_cast<decltype(service_media)*>(context))();
-            }, &service_media, freshness.deadline()};
+            }, &service_media, std::min(freshness.deadline(), pipe.playout_deadline())};
         if (!connection.receive(data, take, deadline, idle))
           return false;
         data += take;

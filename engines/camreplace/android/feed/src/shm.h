@@ -4,8 +4,8 @@
  *   пишет NV21 кадры в triple-buffered slots, camhook читает последний
  *   опубликованный slot внутри cameraserver и подменяет YUV/BLOB buffers.
  *
- * ABI v4 appends the publication time. Existing ownership fields keep their
- * offsets so a feeder can recover a stopped v2/v3 writer during upgrade.
+ * ABI v5 adds two writer slots for timestamp-paced OBS playback. Existing
+ * fields retain their offsets during upgrade recovery.
  */
 
 #pragma once
@@ -52,9 +52,10 @@ extern "C"
     // value is the number of camera callbacks currently reading this slot.
     atomic_uint slot_state[3];
     atomic_ullong published_boottime_ms;
+    atomic_uint paced_slot_state[2];
   } cr_feed_header;
 
-  _Static_assert(sizeof(cr_feed_header) == 72, "v4 header must stay 72 bytes");
+  _Static_assert(sizeof(cr_feed_header) == 80, "v5 header must stay 80 bytes");
   _Static_assert(offsetof(cr_feed_header, channel_state) == 48,
                  "host pass-through command depends on channel_state offset");
   _Static_assert(offsetof(cr_feed_header, published_boottime_ms) == 64,
@@ -85,7 +86,14 @@ static inline uint64_t cr_feed_boottime_ms(void)
 // camera-server hook that's reading slot[wi]. Tearing was visible with
 // the previous N=1 layout — half top old / half bottom new — even at
 // ~3 MB/s sustained writes.
-#define CR_FEED_NUM_SLOTS 3u
+#define CR_FEED_LEGACY_SLOTS 3u
+#define CR_FEED_NUM_SLOTS 5u
+
+static inline atomic_uint* cr_feed_slot_state(cr_feed_header* h, uint32_t slot)
+{
+  return slot < CR_FEED_LEGACY_SLOTS ? &h->slot_state[slot] :
+                                      &h->paced_slot_state[slot - CR_FEED_LEGACY_SLOTS];
+}
 
 #define CR_FEED_SLOT_WRITER 0x80000000u
 
@@ -93,10 +101,11 @@ static inline int cr_feed_slot_try_read(cr_feed_header* h, uint32_t slot)
 {
   if (!h || slot >= CR_FEED_NUM_SLOTS)
     return 0;
-  unsigned value = atomic_load_explicit(&h->slot_state[slot], memory_order_acquire);
+  atomic_uint* state = cr_feed_slot_state(h, slot);
+  unsigned value = atomic_load_explicit(state, memory_order_acquire);
   for (unsigned attempt = 0; attempt < 8 && value < CR_FEED_SLOT_WRITER - 1u; ++attempt)
   {
-    if (atomic_compare_exchange_weak_explicit(&h->slot_state[slot], &value, value + 1u,
+    if (atomic_compare_exchange_weak_explicit(state, &value, value + 1u,
                                               memory_order_acquire, memory_order_relaxed))
       return 1;
   }
@@ -107,10 +116,11 @@ static inline int cr_feed_slot_release_read(cr_feed_header* h, uint32_t slot)
 {
   if (!h || slot >= CR_FEED_NUM_SLOTS)
     return 0;
-  unsigned value = atomic_load_explicit(&h->slot_state[slot], memory_order_acquire);
+  atomic_uint* state = cr_feed_slot_state(h, slot);
+  unsigned value = atomic_load_explicit(state, memory_order_acquire);
   while (value > 0u && value < CR_FEED_SLOT_WRITER)
   {
-    if (atomic_compare_exchange_weak_explicit(&h->slot_state[slot], &value,
+    if (atomic_compare_exchange_weak_explicit(state, &value,
                                               value - 1u, memory_order_release,
                                               memory_order_relaxed))
       return 1;
@@ -125,11 +135,18 @@ static inline void cr_feed_recover_dead_writer(cr_feed_header* h)
 {
   if (!h)
     return;
+  const uint32_t existing = __atomic_load_n(&h->num_slots, __ATOMIC_ACQUIRE);
   for (uint32_t slot = 0; slot < CR_FEED_NUM_SLOTS; ++slot)
   {
+    atomic_uint* state = cr_feed_slot_state(h, slot);
+    if (slot >= existing)
+    {
+      atomic_store_explicit(state, 0u, memory_order_release);
+      continue;
+    }
     unsigned expected = CR_FEED_SLOT_WRITER;
     (void) atomic_compare_exchange_strong_explicit(
-        &h->slot_state[slot], &expected, 0u, memory_order_acq_rel,
+        state, &expected, 0u, memory_order_acq_rel,
         memory_order_relaxed);
   }
 }
@@ -144,11 +161,11 @@ static inline int cr_feed_ownership_layout_valid(const cr_feed_header* h)
   if (!h)
     return 0;
   const uint32_t version = __atomic_load_n(&h->version, __ATOMIC_ACQUIRE);
-  return (version == CR_FEED_SHM_VERSION_FHD ||
-          version == CR_FEED_SHM_VERSION_UHD ||
-          version == CR_FEED_SHM_VERSION) &&
-         __atomic_load_n(&h->num_slots, __ATOMIC_ACQUIRE) ==
-             CR_FEED_NUM_SLOTS;
+  const uint32_t slots = __atomic_load_n(&h->num_slots, __ATOMIC_ACQUIRE);
+  if (version == CR_FEED_SHM_VERSION)
+    return slots == CR_FEED_LEGACY_SLOTS || slots == CR_FEED_NUM_SLOTS;
+  return version >= CR_FEED_SHM_VERSION_FHD && version <= CR_FEED_SHM_VERSION_TIMESTAMPED &&
+         slots == CR_FEED_LEGACY_SLOTS;
 }
 
 static inline void cr_feed_reset_slot_states(cr_feed_header* h)
@@ -156,7 +173,7 @@ static inline void cr_feed_reset_slot_states(cr_feed_header* h)
   if (!h)
     return;
   for (uint32_t slot = 0; slot < CR_FEED_NUM_SLOTS; ++slot)
-    atomic_store_explicit(&h->slot_state[slot], 0u, memory_order_release);
+    atomic_store_explicit(cr_feed_slot_state(h, slot), 0u, memory_order_release);
 }
 
 static inline int cr_feed_claim_write(cr_feed_header* h, uint32_t current, uint32_t* claimed)
@@ -173,7 +190,7 @@ static inline int cr_feed_claim_write(cr_feed_header* h, uint32_t current, uint3
     if (n > 1 && slot == current)
       continue;
     unsigned expected = 0;
-    if (atomic_compare_exchange_strong_explicit(&h->slot_state[slot], &expected,
+    if (atomic_compare_exchange_strong_explicit(cr_feed_slot_state(h, slot), &expected,
                                                 CR_FEED_SLOT_WRITER,
                                                 memory_order_acquire, memory_order_relaxed))
     {
@@ -187,7 +204,7 @@ static inline int cr_feed_claim_write(cr_feed_header* h, uint32_t current, uint3
 static inline void cr_feed_abort_write(cr_feed_header* h, uint32_t slot)
 {
   if (h && slot < CR_FEED_NUM_SLOTS)
-    atomic_store_explicit(&h->slot_state[slot], 0u, memory_order_release);
+    atomic_store_explicit(cr_feed_slot_state(h, slot), 0u, memory_order_release);
 }
 
 static inline uint32_t cr_feed_next_generation(uint32_t previous)
@@ -209,7 +226,7 @@ static inline uint64_t cr_feed_publish(cr_feed_header* h, uint32_t slot, uint64_
   atomic_store_explicit(&h->published_boottime_ms, now_ms, memory_order_relaxed);
   atomic_store_explicit(&h->write_index, slot, memory_order_release);
   atomic_store_explicit(&h->frame_counter, sequence, memory_order_release);
-  atomic_store_explicit(&h->slot_state[slot], 0u, memory_order_release);
+  atomic_store_explicit(cr_feed_slot_state(h, slot), 0u, memory_order_release);
   return sequence;
 }
 

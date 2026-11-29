@@ -259,7 +259,7 @@ channel_has_header() {
 }
 
 video_frame_status() {
-  # The v4 header appends CLOCK_BOOTTIME milliseconds. /proc/uptime uses
+  # The v4/v5 header publishes CLOCK_BOOTTIME milliseconds. /proc/uptime uses
   # the same clock and truncates to centiseconds.
   od -An -v -t u4 -N 72 "$DATA/feed" 2>/dev/null |
     awk -v uptime_file="$PROC_ROOT/uptime" '
@@ -270,7 +270,8 @@ video_frame_status() {
       if ((getline uptime < uptime_file) <= 0) exit 1
       split(uptime, fields, " ")
       now = fields[1] * 1000
-      if (!now || n != 18 || words[1] != 1145459267 || words[2] != 4 || words[13] != 1 ||
+      if (!now || n != 18 || words[1] != 1145459267 ||
+          (words[2] != 4 && words[2] != 5) || words[13] != 1 ||
           (words[11] == 0 && words[12] == 0)) exit 1
       w = words[3]; h = words[4]
       if (w < 16 || h < 16 || w > 3840 || h > 3840 || w % 2 || h % 2 ||

@@ -1,4 +1,5 @@
 #include "TrackFreshness.h"
+#include "VideoPlayoutClock.h"
 
 #include <cassert>
 
@@ -38,6 +39,36 @@ static void verify_playback_freshness()
   assert(progress.reconnect);
 }
 
+static void verify_video_playout()
+{
+  using namespace std::chrono_literals;
+  using Playout = cr::feed::VideoPlayoutClock;
+  const Playout::Clock::time_point start{};
+  Playout video;
+  video.configure(30);
+  auto first = video.schedule(0, start);
+  assert(first && first->reset && first->time == start + 80ms);
+  auto second = video.schedule(33000, start + 58ms);
+  auto third = video.schedule(67000, start + 59ms);
+  assert(second && !second->reset && second->time == start + 113ms);
+  assert(third && !third->reset && third->time == start + 147ms);
+  assert(!video.schedule(67000, start + 60ms));
+  assert(!video.schedule(64000, start + 60ms));
+  auto restart = video.schedule(0, start + 4s);
+  assert(!restart); // a small out-of-order PTS cannot rewind displayed frames
+  restart = video.schedule(100000, start + 4s);
+  assert(restart && restart->reset && restart->time == start + 4080ms);
+  restart = video.schedule(800000, start + 4100ms);
+  assert(restart && restart->reset && restart->time == start + 4180ms);
+  restart = video.schedule(0, start + 4200ms);
+  assert(restart && restart->reset && restart->time == start + 4280ms);
+  video.configure(60);
+  first = video.schedule(0, start);
+  assert(first && first->time == start + 40ms);
+  video.reset();
+  assert(video.schedule(30, start + 20ms)->reset);
+}
+
 int main()
 {
   using namespace std::chrono_literals;
@@ -57,4 +88,5 @@ int main()
   assert(!audio.expired(2, start + 10s, 2s));
   assert(audio.expired(2, start + 12s, 2s));
   verify_playback_freshness();
+  verify_video_playout();
 }

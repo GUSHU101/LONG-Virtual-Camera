@@ -42,6 +42,9 @@
 // one path).
 
 #include "../include/cr_feed.h"
+#include "VideoPlayoutClock.h"
+
+#include <array>
 
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
@@ -107,7 +110,7 @@ struct ShmOut
   ShmOut(const ShmOut&) = delete;
   ShmOut& operator=(const ShmOut&) = delete;
 
-  bool init(int ww, int hh)
+  bool init(int ww, int hh, unsigned slots = CR_FEED_LEGACY_SLOTS)
   {
     mkdir(OBF("/data/cr").c_str(), 0711);
     if (ww < 16 || ww > (int) CR_FEED_MAX_WIDTH || hh < 16 ||
@@ -182,30 +185,36 @@ struct ShmOut
     __atomic_store_n(&hd->height, (uint32_t) hh, __ATOMIC_RELAXED);
     __atomic_store_n(&hd->stride, (uint32_t) ww, __ATOMIC_RELAXED);
     __atomic_store_n(&hd->slot_size, (uint32_t) slot_bytes, __ATOMIC_RELAXED);
-    __atomic_store_n(&hd->num_slots, CR_FEED_NUM_SLOTS, __ATOMIC_RELAXED);
+    __atomic_store_n(&hd->num_slots, slots, __ATOMIC_RELAXED);
     __atomic_store_n(&hd->format, 0u, __ATOMIC_RELAXED);
-    atomic_store(&hd->write_index, prev_wi % CR_FEED_NUM_SLOTS);
+    atomic_store(&hd->write_index, prev_wi % slots);
     atomic_store(&hd->generation, cr_feed_next_generation(prev_gen));
     atomic_store(&hd->frame_counter, 0ull);
     atomic_store(&hd->channel_state, CR_CHANNEL_STATE_NONE);
-    cur_wi = prev_wi % CR_FEED_NUM_SLOTS;
+    cur_wi = prev_wi % slots;
 
     __atomic_store_n(&hd->magic, CR_FEED_MAGIC, __ATOMIC_RELEASE);
     return true;
   }
 
-  // The writer fills an owned slot synchronously. Readers only see the slot
-  // after the complete image is committed.
-  template<typename Write>
-  bool write_nv21(uint32_t color_flags, const Write& write)
+  uint8_t* reserve_slot(uint32_t& slot)
   {
     if (!map)
-      return false;
+      return nullptr;
     auto* hd = (cr_feed_header*) map;
-    uint32_t next = 0;
-    if (!cr_feed_claim_write(hd, cur_wi, &next))
-      return false;
-    write(static_cast<uint8_t*>(map) + cr_feed_slot_offset(slot_bytes, next));
+    if (!cr_feed_claim_write(hd, cur_wi, &slot))
+      return nullptr;
+    return static_cast<uint8_t*>(map) + cr_feed_slot_offset(slot_bytes, slot);
+  }
+
+  void discard_slot(uint32_t slot) noexcept
+  {
+    cr_feed_abort_write(static_cast<cr_feed_header*>(map), slot);
+  }
+
+  void commit_slot(uint32_t next, uint32_t color_flags) noexcept
+  {
+    auto* hd = (cr_feed_header*) map;
     if (__atomic_load_n(&hd->format, __ATOMIC_RELAXED) != color_flags)
     {
       atomic_store_explicit(&hd->channel_state, CR_CHANNEL_STATE_NONE, memory_order_release);
@@ -216,6 +225,17 @@ struct ShmOut
     atomic_store_explicit(&hd->channel_state, CR_CHANNEL_STATE_READY,
                           memory_order_release);
     cur_wi = next;
+  }
+
+  template<typename Write>
+  bool write_nv21(uint32_t color_flags, const Write& write)
+  {
+    uint32_t slot = 0;
+    auto* dest = reserve_slot(slot);
+    if (!dest)
+      return false;
+    write(dest);
+    commit_slot(slot, color_flags);
     return true;
   }
 
@@ -327,18 +347,22 @@ inline void i420_to_nv21(const uint8_t* src_y, const uint8_t* src_u,
 class H264DecodePipe
 {
 public:
+  using Clock = cr::feed::VideoPlayoutClock::Clock;
+
   H264DecodePipe() = default;
   ~H264DecodePipe() { stop(); }
   H264DecodePipe(const H264DecodePipe&) = delete;
   H264DecodePipe& operator=(const H264DecodePipe&) = delete;
 
-  bool start(int ww, int hh, SdrColorAspects source_color = {})
+  bool start(int ww, int hh, SdrColorAspects source_color = {}, int paced_fps = 0)
   {
     (void) ensure_media_codec_binder_pool();
     w = ww;
     h = hh;
     coded_color = source_color;
     color_flags = coded_color.flags(w >= 1280 || h >= 720);
+    paced = paced_fps > 0;
+    playout.configure(paced_fps);
     if (!fit_source_geometry(w, h, output_w, output_h))
     {
       CR_FEED_LOGE(OBF("h264 pipe: rejected source geometry %dx%d").c_str(),
@@ -406,7 +430,7 @@ public:
     CR_FEED_LOGI(OBF("h264 pipe: started source=%dx%d shared=%dx%d (%s)").c_str(),
                  w, h, output_w, output_h, chosen_name.c_str());
 
-    if (!shm.init(output_w, output_h))
+    if (!shm.init(output_w, output_h, paced ? CR_FEED_NUM_SLOTS : CR_FEED_LEGACY_SLOTS))
     {
       AMediaCodec_stop(dec);
       AMediaCodec_delete(dec);
@@ -420,6 +444,7 @@ public:
 
   void stop()
   {
+    revoke_frame();
     if (dec)
     {
       AMediaCodec_stop(dec);
@@ -512,6 +537,7 @@ public:
       return;
     while (buffer_budget != 0)
     {
+      publish_due(Clock::now());
       AMediaCodecBufferInfo info;
       ssize_t out_idx = AMediaCodec_dequeueOutputBuffer(dec, &info, 0);
       if (out_idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER)
@@ -556,8 +582,6 @@ public:
                                                 cap, info.offset, info.size, window);
         const uint8_t* base = window_ok ? out_buf + window.offset : nullptr;
         const size_t available = window_ok ? window.bytes : 0;
-        bool published = false;
-
         if (!base || sy < w || suv < w || slice < h || sy <= 0 || suv <= 0)
         {
           const uint64_t n = ++output_layout_warns;
@@ -574,7 +598,7 @@ public:
                   available, (uint32_t) w, (uint32_t) h, (uint32_t) sy,
                   (uint32_t) slice, (uint32_t) suv, layout))
           {
-            published = publish_decoded([&](uint8_t* dest) {
+            stage_decoded(info.presentationTimeUs, [&](uint8_t* dest) {
               nv12_to_nv21(base, base + layout.u_or_uv.offset, w, h, sy, suv, dest);
             });
           }
@@ -595,7 +619,7 @@ public:
                                        (uint32_t) sy, (uint32_t) slice,
                                        (uint32_t) chroma_stride, layout))
           {
-            published = publish_decoded([&](uint8_t* dest) {
+            stage_decoded(info.presentationTimeUs, [&](uint8_t* dest) {
               i420_to_nv21(base, base + layout.u_or_uv.offset, base + layout.v.offset,
                            w, h, sy, chroma_stride, chroma_stride, dest);
             });
@@ -615,16 +639,6 @@ public:
             CR_FEED_LOGW(OBF("h264 pipe unsupported output format color=0x%x off=%d size=%d cap=%zu").c_str(),
                          color_format, (int) info.offset, (int) info.size, cap);
         }
-        if (published)
-        {
-          ++published_count;
-          if (published_count <= 3 || (published_count % 120) == 0)
-            CR_FEED_LOGI("h264: published frame #%llu (in=%llu slot_busy=%llu input_unavailable=%llu)",
-                         static_cast<unsigned long long>(published_count),
-                         static_cast<unsigned long long>(in_count),
-                         static_cast<unsigned long long>(slot_busy_count),
-                         static_cast<unsigned long long>(input_deadline_misses));
-        }
       }
       AMediaCodec_releaseOutputBuffer(dec, (size_t) out_idx, false);
       --buffer_budget;
@@ -639,26 +653,123 @@ public:
   {
     return published_count;
   }
-  void revoke_frame() { shm.revoke_frame(); }
+  Clock::time_point playout_deadline() const noexcept
+  {
+    return pending_count ? pending[pending_head].due : Clock::time_point::max();
+  }
+
+  void publish_due(Clock::time_point now) noexcept
+  {
+    if (!pending_count || playout_deadline() > now)
+      return;
+    // If the receiver was preempted, publish the newest frame already due
+    // instead of replacing the visible slot several times in a burst.
+    while (pending_count > 1 && pending[(pending_head + 1) % pending.size()].due <= now)
+      discard_pending();
+    const auto frame = take_pending();
+    const auto wait = std::chrono::duration_cast<std::chrono::microseconds>(now - frame.queued);
+    publish_slot(frame.slot, frame.color, static_cast<uint64_t>(wait.count()));
+  }
+
+  void revoke_frame() noexcept
+  {
+    shm.revoke_frame();
+    while (pending_count)
+      discard_pending();
+    playout.reset();
+  }
 
 private:
-  template<typename Convert>
-  bool publish_decoded(const Convert& convert)
+  struct PendingFrame
   {
-    const bool published = shm.write_nv21(color_flags, [&](uint8_t* dest) {
-      if (nv21.empty())
+    Clock::time_point due;
+    Clock::time_point queued;
+    uint32_t slot;
+    uint32_t color;
+  };
+
+  PendingFrame take_pending() noexcept
+  {
+    const auto frame = pending[pending_head];
+    pending_head = (pending_head + 1) % pending.size();
+    --pending_count;
+    return frame;
+  }
+
+  void discard_pending() noexcept
+  {
+    shm.discard_slot(take_pending().slot);
+    ++playout_drops;
+  }
+
+  void publish_slot(uint32_t slot, uint32_t color, uint64_t wait_us) noexcept
+  {
+    shm.commit_slot(slot, color);
+    ++published_count;
+    playout_wait_us += wait_us;
+    longest_wait_us = std::max(longest_wait_us, wait_us);
+    if (published_count <= 3 || (published_count % 120) == 0)
+      CR_FEED_LOGI("h264: published frame #%llu (in=%llu slot_busy=%llu input_unavailable=%llu playout_drop=%llu wait_mean_ms=%llu wait_max_ms=%llu)",
+                   static_cast<unsigned long long>(published_count),
+                   static_cast<unsigned long long>(in_count),
+                   static_cast<unsigned long long>(slot_busy_count),
+                   static_cast<unsigned long long>(input_deadline_misses),
+                   static_cast<unsigned long long>(playout_drops),
+                   static_cast<unsigned long long>(playout_wait_us / published_count / 1000),
+                   static_cast<unsigned long long>(longest_wait_us / 1000));
+  }
+
+  template<typename Convert>
+  void stage_decoded(int64_t pts, const Convert& convert)
+  {
+    const auto now = Clock::now();
+    const auto next = paced ? playout.schedule(pts, now) :
+        std::optional<cr::feed::VideoPlayoutClock::Deadline>{};
+    if (paced)
+    {
+      if (!next)
       {
-        convert(dest);
+        ++playout_drops;
         return;
       }
+      if (next->reset)
+        while (pending_count)
+          discard_pending();
+      if (pending_count == pending.size())
+        discard_pending();
+    }
+
+    uint32_t slot = 0;
+    auto* dest = shm.reserve_slot(slot);
+    if (!dest && pending_count > 1)
+    {
+      discard_pending();
+      dest = shm.reserve_slot(slot);
+    }
+    if (!dest)
+    {
+      ++slot_busy_count;
+      return;
+    }
+    if (nv21.empty())
+      convert(dest);
+    else
+    {
       convert(nv21.data());
       uint8_t* dest_vu = dest + static_cast<size_t>(output_w) * output_h;
       cr_nv21_blit(nv21.data(), w, h, dest, dest_vu,
                    output_w, output_h, output_w, output_w, 0);
-    });
-    if (!published)
-      ++slot_busy_count;
-    return published;
+    }
+
+    if (next)
+    {
+      pending[(pending_head + pending_count) % pending.size()] =
+          {next->time, now, slot, color_flags};
+      ++pending_count;
+      publish_due(Clock::now());
+    }
+    else
+      publish_slot(slot, color_flags, 0);
   }
 
   AMediaCodec* dec = nullptr;
@@ -677,6 +788,14 @@ private:
   uint64_t input_deadline_misses = 0;
   uint64_t slot_busy_count = 0;
   uint64_t published_count = 0;
+  bool paced = false;
+  cr::feed::VideoPlayoutClock playout;
+  std::array<PendingFrame, CR_FEED_NUM_SLOTS - 1> pending{};
+  size_t pending_head = 0;
+  size_t pending_count = 0;
+  uint64_t playout_drops = 0;
+  uint64_t playout_wait_us = 0;
+  uint64_t longest_wait_us = 0;
   SdrColorAspects coded_color;
   uint32_t color_flags = 0;
   uint64_t output_layout_warns = 0;
