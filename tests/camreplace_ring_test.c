@@ -96,7 +96,8 @@ int main(void)
   header.magic = CR_FEED_MAGIC;
   header.version = CR_FEED_SHM_VERSION;
   header.num_slots = CR_FEED_NUM_SLOTS;
-  assert(sizeof(header) == 64);
+  assert(sizeof(header) == 72);
+  assert(offsetof(cr_feed_header, published_boottime_ms) == 64);
   assert(CR_FEED_MAX_WIDTH >= 3840u);
   assert(CR_FEED_MAX_HEIGHT >= 3840u);
   assert((uint64_t) 3840u * 2160u * 3u / 2u == CR_FEED_MAX_NV21_BYTES);
@@ -107,6 +108,8 @@ int main(void)
   assert(cr_feed_slot_offset(CR_FEED_MAX_NV21_BYTES, 2) + CR_FEED_MAX_NV21_BYTES ==
          CR_FEED_MAP_RESERVE);
   header.version = CR_FEED_SHM_VERSION_FHD;
+  assert(cr_feed_ownership_layout_valid(&header));
+  header.version = CR_FEED_SHM_VERSION_UHD;
   assert(cr_feed_ownership_layout_valid(&header));
   header.version = CR_FEED_SHM_VERSION;
 
