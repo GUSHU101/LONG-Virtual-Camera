@@ -7,14 +7,6 @@
 namespace cr::media
 {
 
-// Evaluate the published pixels, before scaling to a camera output buffer.
-// The same requirement applies to landscape and portrait input.
-constexpr bool meets_camera_input_minimum(std::uint32_t width,
-                                           std::uint32_t height) noexcept
-{
-  return std::min(width, height) >= 1080 && std::max(width, height) >= 1920;
-}
-
 // Geometry policy shared by phone-local MediaCodec playback and OBS ingest.
 // It follows ReCam's fit_frame contract, with an additional pixel budget so
 // landscape, portrait and square sources receive the same memory bound.

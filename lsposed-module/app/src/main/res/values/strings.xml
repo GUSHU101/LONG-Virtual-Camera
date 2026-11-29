@@ -25,7 +25,7 @@
     <string name="studio_services">系统服务状态</string>
     <string name="studio_source_only">这里显示输入状态，拍照和录像结果以各应用实际保存的文件为准。</string>
     <string name="studio_outputs_idle">替换尚未启用，可在下方打开需要的输出。</string>
-    <string name="studio_ready_hint">已收到替换输入帧。输出统计在「监控」中查看。</string>
+    <string name="studio_ready_hint">已收到 %1$s 的替换输入帧。输出统计在「监控」中查看。</string>
     <string name="studio_auth_ready">Root 可用 · 载荷已校验</string>
     <string name="studio_auth_summary">%1$s · %2$s</string>
     <string name="studio_framework_unknown">框架连接待确认</string>
@@ -44,8 +44,7 @@
     <string name="overview_waiting_frames">等待输入帧</string>
     <string name="overview_video_stalled">输入画面已停帧</string>
     <string name="overview_video_stalled_detail">超过 2 秒未收到新画面，当前使用原生相机。收到合格的新帧后继续替换。</string>
-    <string name="overview_below_video_minimum">输入低于 1080p，替换已暂停</string>
-    <string name="video_below_minimum_detail">手机实际收到 %1$s，目前使用原生相机。输入达到 1080p 后会继续替换。</string>
+    <string name="video_input_quality_hint">已收到 %1$s 的替换输入帧。更高分辨率的素材可保留更多细节。</string>
     <string name="open_source_settings">配置来源</string>
     <string name="change_source">更换来源</string>
     <string name="view_diagnostics">查看详情</string>

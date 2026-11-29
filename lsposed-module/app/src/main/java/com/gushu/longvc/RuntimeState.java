@@ -33,7 +33,7 @@ final class RuntimeState {
     final boolean videoChannelReady;
     final boolean videoChannelStalled;
     final String videoFrameSize;
-    final boolean videoInputMinimumMet;
+    final boolean videoInputBelow1080;
     final boolean audioChannelReady;
     final long cameraWrittenYuv;
     final long cameraWrittenJpeg;
@@ -86,7 +86,7 @@ final class RuntimeState {
         String frameSize = values.getOrDefault("video_frame_size", "");
         this.videoFrameSize = controllerVerified && videoChannelReady
                 && frameSize.matches("[1-9][0-9]{0,3}x[1-9][0-9]{0,3}") ? frameSize : "";
-        this.videoInputMinimumMet = meetsCameraInputMinimum(videoFrameSize);
+        this.videoInputBelow1080 = videoBelow1080(videoFrameSize);
         this.audioChannelReady = flag(values, "audio_channel_ready");
         this.cameraWrittenYuv = counter(values, "camera_written_yuv");
         this.cameraWrittenJpeg = counter(values, "camera_written_jpeg");
@@ -150,20 +150,19 @@ final class RuntimeState {
     }
 
     boolean cameraHealthy() {
-        return cameraEnabled && videoFeederReady && cameraHookReady && videoInputMinimumMet;
+        return cameraEnabled && videoFeederReady && cameraHookReady && !videoFrameSize.isEmpty();
     }
 
     boolean photoHealthy() {
-        return photoEnabled && videoFeederReady && cameraHookReady && videoInputMinimumMet;
+        return photoEnabled && videoFeederReady && cameraHookReady && !videoFrameSize.isEmpty();
     }
 
-    private static boolean meetsCameraInputMinimum(String size) {
+    private static boolean videoBelow1080(String size) {
         if (size.isEmpty()) return false;
         int separator = size.indexOf('x');
         int width = Integer.parseInt(size.substring(0, separator));
         int height = Integer.parseInt(size.substring(separator + 1));
-        // Same published-frame contract as meets_camera_input_minimum in native code.
-        return Math.min(width, height) >= 1080 && Math.max(width, height) >= 1920;
+        return Math.min(width, height) < 1080;
     }
 
     boolean hasCameraOutputStats() {

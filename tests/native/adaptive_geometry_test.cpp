@@ -23,13 +23,8 @@ void fit(std::int32_t source_width, std::int32_t source_height,
 
 int main()
 {
-  static_assert(!cr::media::meets_camera_input_minimum(1280, 720));
-  static_assert(!cr::media::meets_camera_input_minimum(720, 1280));
-  static_assert(!cr::media::meets_camera_input_minimum(1920, 1078));
-  static_assert(!cr::media::meets_camera_input_minimum(1918, 1080));
-  static_assert(cr::media::meets_camera_input_minimum(1920, 1080));
-  static_assert(cr::media::meets_camera_input_minimum(1080, 1920));
-  static_assert(cr::media::meets_camera_input_minimum(3840, 2160));
+  fit(1440, 1080, 1440, 1080);    // A 4:3 source keeps its native pixel dimensions.
+  fit(1080, 1440, 1080, 1440);
   fit(1280, 720, 1280, 720);       // Never upscale a small source.
   fit(3840, 2160, 1920, 1080);     // 4K landscape -> shared-frame cap.
   fit(2160, 3840, 1080, 1920);     // Portrait receives the same pixel budget.

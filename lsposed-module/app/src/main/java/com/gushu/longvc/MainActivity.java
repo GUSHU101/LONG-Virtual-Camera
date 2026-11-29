@@ -767,14 +767,12 @@ public final class MainActivity extends Activity
             else if (!state.cameraHookReady) heading = R.string.overview_waiting_hook;
             else if (state.videoChannelStalled) heading = R.string.overview_video_stalled;
             else if (!state.videoFeederReady || state.videoFrameSize.isEmpty()) heading = R.string.overview_waiting_frames;
-            else if (!state.videoInputMinimumMet) heading = R.string.overview_below_video_minimum;
             else heading = R.string.overview_ready;
         }
         overviewState.setText(heading);
         boolean awaitingOutput = heading == R.string.overview_waiting_hook
                 || heading == R.string.overview_waiting_frames
-                || heading == R.string.overview_video_stalled
-                || heading == R.string.overview_below_video_minimum;
+                || heading == R.string.overview_video_stalled;
         boolean ready = heading == R.string.overview_ready;
         int badge = !verified ? R.string.studio_status_unknown
                 : ready ? R.string.studio_status_input
@@ -783,14 +781,14 @@ public final class MainActivity extends Activity
         overviewBadge.setText(badge);
         overviewBadge.setTextColor(getColor(ready ? R.color.accent_ink
                 : badge == R.string.studio_status_waiting ? R.color.warning : R.color.ink_muted));
-        if (heading == R.string.overview_below_video_minimum) {
-            overviewDescription.setText(getString(R.string.video_below_minimum_detail,
+        if (ready) {
+            overviewDescription.setText(getString(state.videoInputBelow1080
+                            ? R.string.video_input_quality_hint : R.string.studio_ready_hint,
                     state.videoFrameSize.replace("x", " × ")));
         } else if (heading == R.string.overview_video_stalled) {
             overviewDescription.setText(R.string.overview_video_stalled_detail);
         } else {
             overviewDescription.setText(!verified ? R.string.studio_state_description
-                    : ready ? R.string.studio_ready_hint
                     : awaitingOutput ? R.string.studio_source_only : R.string.studio_outputs_idle);
         }
         overviewSource.setText(verified ? visualSourceLabel(state) : getString(R.string.studio_status_unknown));
@@ -933,7 +931,6 @@ public final class MainActivity extends Activity
         if (!state.videoChannelReady) return state.visualUsesObs()
                 ? "等待新的 OBS H.264 帧，当前使用原生画面" : "等待本地视频帧";
         if (state.videoFrameSize.isEmpty()) return getString(R.string.overview_waiting_frames);
-        if (!state.videoInputMinimumMet) return getString(R.string.overview_below_video_minimum);
         return "载荷已接入且有输入帧";
     }
 

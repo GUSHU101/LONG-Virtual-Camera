@@ -8,7 +8,6 @@
 #include "Raw10Bayer.h"
 #include "CaptureZoom.h"
 #include "CameraYuvColor.h"
-#include "media/AdaptiveGeometry.h"
 #include "media/CameraInitStatus.h"
 #include "shadowhook.h"
 
@@ -307,11 +306,6 @@ static bool frame_is_fresh(const PinnedSlot& frame)
   const uint64_t now = cr_feed_boottime_ms();
   const uint64_t published = frame.published_boottime_ms;
   return published != 0 && now >= published && now - published <= CR_FEED_STALE_MS;
-}
-
-static bool capture_frame_is_eligible(const PinnedSlot& source)
-{
-  return cr::media::meets_camera_input_minimum(source.width, source.height);
 }
 
 static std::atomic<bool> g_photo_mode{false};
@@ -1020,7 +1014,7 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
   const int display_w = transpose ? target_h : target_w;
   const int display_h = transpose ? target_w : target_h;
   PinnedSlot source;
-  if (!g_shm.pin_current(source) || !capture_frame_is_eligible(source))
+  if (!g_shm.pin_current(source))
     return false;
   if (!frame_is_fresh(source))
   {
@@ -1740,7 +1734,7 @@ private:
         PinnedSlot source;
         if (access("/data/cr/photo_mode", R_OK) == 0 &&
             g_shm.pin_current(source) && source.generation == generation &&
-            capture_frame_is_eligible(source) &&
+            frame_is_fresh(source) &&
             atomic_load_explicit(&source.header->channel_state, memory_order_acquire) ==
                 CR_CHANNEL_STATE_READY)
           frame = render_raw10(profile, source, color, input, previous.get());
@@ -1825,7 +1819,7 @@ static bool overwrite_raw10(ANWB* anb, const ANWBInfo& bi, int fence)
     return false;
 
   PinnedSlot source;
-  if (!g_shm.pin_current(source) || !capture_frame_is_eligible(source) || !frame_is_fresh(source))
+  if (!g_shm.pin_current(source) || !frame_is_fresh(source))
     return false;
 
   const auto profile = static_cast<size_t>(layout - kPixel5RawLayouts.begin());
@@ -2036,13 +2030,6 @@ static cr::camhook::ReplacementOutcome overwrite_nv21(ANWB* anb, int fence,
     return cr::camhook::ReplacementOutcome::PassThrough;
   }
 
-  // Skip the mapper entirely for a low-resolution publication. Every write
-  // also checks its pinned snapshot in case the stream changed in between.
-  if (!cr::media::meets_camera_input_minimum(
-          __atomic_load_n(&g_shm.header->width, __ATOMIC_ACQUIRE),
-          __atomic_load_n(&g_shm.header->height, __ATOMIC_ACQUIRE)))
-    return cr::camhook::ReplacementOutcome::PassThrough;
-
   // Mapper initialization can call into Android services. Run it on a
   // normal frame callback, after confirming that the current route is live.
   resolve_runtime_ops();
@@ -2104,11 +2091,6 @@ static cr::camhook::ReplacementOutcome overwrite_nv21(ANWB* anb, int fence,
   {
     unlock(handle, ahb, view);
     return cr::camhook::ReplacementOutcome::AttemptedFailed;
-  }
-  if (!capture_frame_is_eligible(source))
-  {
-    unlock(handle, ahb, view);
-    return cr::camhook::ReplacementOutcome::PassThrough;
   }
   if (!frame_is_fresh(source))
   {
