@@ -224,6 +224,12 @@
     <string name="proxy_residue">仍检测到该代理配置使用的接口或路由，请检查系统配置后再启动。</string>
     <string name="proxy_failed">未能建立 Root TUN 或确认系统已恢复。</string>
     <string name="proxy_start_failed">核心未能建立可验证的 Root TUN 路由。</string>
+    <string name="proxy_start_device_timeout">TUN 接口或 IPv4、IPv6 路由表未按时就绪，已回滚。</string>
+    <string name="proxy_start_aux_timeout">IPv6 出接口规则未按时就绪，已回滚。</string>
+    <string name="proxy_start_rule_conflict">启动期间发现意外的策略规则，已停止接管。</string>
+    <string name="proxy_start_policy_failed">系统策略规则写入失败，已回滚。</string>
+    <string name="proxy_start_route_timeout">系统策略已写入，但 IPv4、IPv6 路由验证未按时通过，已回滚。</string>
+    <string name="proxy_start_core_exited">代理核心在 TUN 验证完成前退出，已回滚。</string>
     <string name="proxy_permission_failed">系统权限阻止了核心启动或网络操作。</string>
     <string name="proxy_device_unsupported">无法访问 TUN 或读取设备的 IPv4、IPv6 策略路由。</string>
     <string name="proxy_busy">有另一项代理操作正在执行。</string>

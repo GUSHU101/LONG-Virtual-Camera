@@ -114,6 +114,20 @@ bash -n "$launcher"
 export FIXTURE="$root"
 control() { bash "$root/control.sh" "$@"; }
 
+initial_policy_snapshot() (
+    source <(sed '/^action=/,$d' "$root/control.sh")
+    scoped4=$1
+    scoped6=$2
+    initial_policy_status
+)
+
+# Routes can be fully populated while sing-tun's IPv6 output rule is still pending.
+ipv6_aux='32765: from all oif lvcproxy0 lookup 39761'
+[[ $(initial_policy_snapshot '' '' || printf '%s' "$?") == 1 ]]
+initial_policy_snapshot '' "$ipv6_aux"
+[[ $(initial_policy_snapshot '8850: from all lookup main' '' || printf '%s' "$?") == 2 ]]
+[[ $(initial_policy_snapshot '' "$ipv6_aux"$'\n8850: from all lookup main' || printf '%s' "$?") == 2 ]]
+
 [[ $(control status) == proxy=stopped ]]
 [[ $(control stop) == proxy=stopped ]]
 [[ $(NETWORK=unavailable control status || true) == proxy=route_unavailable ]]

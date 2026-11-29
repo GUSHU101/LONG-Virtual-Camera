@@ -98,6 +98,13 @@ one_line() {
     [ -n "$1" ] && [ "$(printf '%s\n' "$1" | wc -l)" -eq 1 ]
 }
 
+initial_policy_status() {
+    [ -z "$scoped4" ] || return 2
+    [ -n "$scoped6" ] || return 1
+    auxiliary=$(auxiliary_rule "$scoped6")
+    [ "$scoped6" = "$auxiliary" ] && one_line "$auxiliary" || return 2
+}
+
 managed_session() {
     current_session && [ -f "$MODE" ] && [ "$(cat "$MODE")" = "$session" ]
 }
@@ -378,6 +385,11 @@ fetch() {
 }
 
 monotonic_ms() { awk '{ split($1, t, "."); printf "%.0f\n", t[1]*1000 + t[2]*10 }' /proc/uptime; }
+
+uptime_seconds() {
+    read -r uptime ignored < /proc/uptime || return 1
+    printf '%s\n' "${uptime%%.*}"
+}
 
 download_cancelled() { cancelled || { [ -n "$download_dir" ] && [ -f "$download_dir/cancelled" ]; }; }
 
@@ -690,19 +702,33 @@ case "$action" in
         nohup sh "$0" watch "$token" </dev/null 9>&- >/dev/null 2>&1 &
         nohup "$BIN" run -c "$CONFIG" </dev/null 9>&- >/dev/null 2>"$startup" &
         child=$!
-        count=0
+        startup_begin=$(uptime_seconds) || { stop_core || fail recovery_unverified; fail io; }
+        startup_deadline=$((startup_begin + 10))
+        startup_failure=start_device_timeout
         policy_installed=0
-        while [ "$count" -lt 32 ]; do
+        while [ "$(uptime_seconds)" -lt "$startup_deadline" ]; do
             if cancelled; then stop_core || fail recovery_unverified; fail cancelled; fi
+            if ! kill -0 "$child" 2>/dev/null; then startup_failure=start_core_exited; break; fi
             if [ "$policy_installed" = 0 ] && owned_core "$child" && read_network && route_coverage; then
-                auxiliary=$(auxiliary_rule "$scoped6")
-                [ -z "$scoped4" ] && one_line "$auxiliary" && [ "$scoped6" = "$auxiliary" ] || break
-                install_policy_rules || break
-                policy_installed=1
+                initial_policy=0
+                initial_policy_status || initial_policy=$?
+                case "$initial_policy" in
+                    0)
+                        if ! install_policy_rules; then startup_failure=start_policy_failed; break; fi
+                        policy_installed=1
+                        startup_failure=start_route_timeout
+                        ;;
+                    1)
+                        # sing-tun installs this IPv6 output rule after bringing
+                        # up the link and adding routes. Re-read the whole snapshot.
+                        startup_failure=start_aux_timeout
+                        ;;
+                    *) startup_failure=start_rule_conflict; break ;;
+                esac
             fi
             if [ "$policy_installed" = 1 ] && owned_core "$child" && route_layout; then
                 ticks=$(start_ticks "$child")
-                [ -n "$ticks" ] || break
+                if [ -z "$ticks" ]; then startup_failure=start_core_exited; break; fi
                 if ! { printf '%s %s\n' "$child" "$ticks" > "$STATE.tmp" && mv -f -- "$STATE.tmp" "$STATE" &&
                     printf '%s\n' "$scoped4" > "$OWNED4.tmp" && mv -f -- "$OWNED4.tmp" "$OWNED4" &&
                     printf '%s\n' "$scoped6" > "$OWNED6.tmp" && mv -f -- "$OWNED6.tmp" "$OWNED6" &&
@@ -718,19 +744,23 @@ case "$action" in
                     fi
                 fi
                 if cancelled; then stop_core || fail recovery_unverified; fail cancelled; fi
-                if [ "${3:-manual}" = monitor ] && [ -n "$url" ]; then
-                    printf '%s\n' "$url" > "$HEALTH_URL" || fail io
+                if ! owned_core "$child" || [ "$(start_ticks "$child")" != "$ticks" ]; then
+                    startup_failure=start_core_exited
+                    break
                 fi
-                printf '%s\n' "$token" > "$READY.tmp" && mv -f -- "$READY.tmp" "$READY" || fail io
+                if [ "${3:-manual}" = monitor ] && [ -n "$url" ]; then
+                    printf '%s\n' "$url" > "$HEALTH_URL" || { stop_core || fail recovery_unverified; fail io; }
+                fi
+                if ! { printf '%s\n' "$token" > "$READY.tmp" && mv -f -- "$READY.tmp" "$READY"; }; then
+                    stop_core || fail recovery_unverified
+                    fail io
+                fi
                 if [ -n "$url" ]; then echo proxy=verified; else echo proxy=routed; fi
                 exit 0
             fi
-            kill -0 "$child" 2>/dev/null || break
             sleep 0.25
-            count=$((count + 1))
         done
-        startup_failure=start_failed
-        if grep -Eiq 'permission denied|operation not permitted' "$startup"; then
+        if [ "$startup_failure" = start_core_exited ] && grep -Eiq 'permission denied|operation not permitted' "$startup"; then
             startup_failure=permission_failed
         fi
         stop_core || fail recovery_unverified
