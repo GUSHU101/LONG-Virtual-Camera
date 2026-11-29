@@ -55,7 +55,9 @@ Windows x64 的 OBS 可用 Lua 脚本自动管理本机 MediaMTX。解压官方 
 
 也可连接自行管理的 MediaMTX。若该中继启用了读取认证，手机地址可加 `?user=用户名&pass=密码`。RTMP 为明文，适用于可信网络。 [MediaMTX 读取认证](https://mediamtx.org/docs/features/authentication)
 
-低延迟可先用 H.264、30 fps 和 1 秒关键帧间隔。连接稳定时，可用 720p 约 8 Mbps 或 1080p 约 14 Mbps 的 CBR 测试清晰度。OBS 的「视频」中将输出分辨率设为目标尺寸，并检查源素材是否有足够的原始分辨率。使用 x264 时可选 `zerolatency`。使用 NVENC 时可选低延迟调优、关闭 Look-ahead 并设 B 帧为 0。网络持续丢帧时，先降到 720p 并检查 Wi-Fi 或切换 USB。 [OBS 丢帧排查](https://obsproject.com/kb/stream-connection-troubleshooting) [H.264 码率参考](https://support.google.com/youtube/answer/2853702)
+低延迟可先用 H.264、1080p、30 fps 和 1 秒关键帧间隔。连接稳定时，可用约 14 Mbps 的 CBR 测试清晰度。OBS 的「视频」中将输出分辨率设为目标尺寸，并检查源素材是否有足够的原始分辨率。使用 x264 时可选 `zerolatency`。使用 NVENC 时可选低延迟调优、关闭 Look-ahead 并设 B 帧为 0。网络持续丢帧时，检查 Wi-Fi 或切换 USB。 [OBS 丢帧排查](https://obsproject.com/kb/stream-connection-troubleshooting) [H.264 码率参考](https://support.google.com/youtube/answer/2853702)
+
+OBS、本地视频和本地图片的实际输入帧均需达到 1920 × 1080 或 1080 × 1920。较低分辨率时，面板显示实际输入并暂停替换，相机使用原生画面。收到达标帧后自动继续。录像保存分辨率由相机应用的录制设置决定。
 
 本地媒体和 OBS 共用一套 NV21 发布及相机输出管线。支持设备可保留最高 3840 × 2160 或 2160 × 3840 的源画面。预览、录像和拍照依相机实际请求的尺寸生成，并在比例不同时保留比例进行裁切。用 OBS 播放照片时，可用构图脚本把完整内容放入手机可见区域。实际解码分辨率和帧率受设备 MediaCodec、网络和源素材限制。Pixel 的 HDR+ 从替换帧生成的 RAW10 制作照片，成片的清晰度上限取决于源画面在宽高比及数字变焦裁切后保留的细节。 [手机画面构图](tools/obs/README.md#手机画面构图)
 

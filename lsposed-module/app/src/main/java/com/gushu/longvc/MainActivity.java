@@ -765,12 +765,14 @@ public final class MainActivity extends Activity
             else if (!state.visualSourceReady) heading = R.string.overview_select_source;
             else if (!state.cameraEnabled && !state.photoEnabled) heading = R.string.overview_standby;
             else if (!state.cameraHookReady) heading = R.string.overview_waiting_hook;
-            else if (!state.videoFeederReady || !state.videoChannelReady) heading = R.string.overview_waiting_frames;
+            else if (!state.videoFeederReady || state.videoFrameSize.isEmpty()) heading = R.string.overview_waiting_frames;
+            else if (!state.videoInputMinimumMet) heading = R.string.overview_below_video_minimum;
             else heading = R.string.overview_ready;
         }
         overviewState.setText(heading);
         boolean awaitingOutput = heading == R.string.overview_waiting_hook
-                || heading == R.string.overview_waiting_frames;
+                || heading == R.string.overview_waiting_frames
+                || heading == R.string.overview_below_video_minimum;
         boolean ready = heading == R.string.overview_ready;
         int badge = !verified ? R.string.studio_status_unknown
                 : ready ? R.string.studio_status_input
@@ -779,9 +781,14 @@ public final class MainActivity extends Activity
         overviewBadge.setText(badge);
         overviewBadge.setTextColor(getColor(ready ? R.color.accent_ink
                 : badge == R.string.studio_status_waiting ? R.color.warning : R.color.ink_muted));
-        overviewDescription.setText(!verified ? R.string.studio_state_description
-                : ready ? R.string.studio_ready_hint
-                : awaitingOutput ? R.string.studio_source_only : R.string.studio_outputs_idle);
+        if (heading == R.string.overview_below_video_minimum) {
+            overviewDescription.setText(getString(R.string.video_below_minimum_detail,
+                    state.videoFrameSize.replace("x", " × ")));
+        } else {
+            overviewDescription.setText(!verified ? R.string.studio_state_description
+                    : ready ? R.string.studio_ready_hint
+                    : awaitingOutput ? R.string.studio_source_only : R.string.studio_outputs_idle);
+        }
         overviewSource.setText(verified ? visualSourceLabel(state) : getString(R.string.studio_status_unknown));
         overviewAudio.setText(!verified ? R.string.studio_status_unknown
                 : state.micEnabled ? state.audioUsesObs() ? R.string.obs_audio : R.string.local_audio
@@ -913,21 +920,23 @@ public final class MainActivity extends Activity
                 + cameraOutputSummary(state);
     }
 
-    private static String cameraState(RuntimeState state, boolean enabled) {
+    private String cameraState(RuntimeState state, boolean enabled) {
         if (!enabled) return "关闭";
         if (!state.videoFeederReady) return state.visualUsesObs()
                 ? "等待启动电脑拉流" : "等待本地媒体解码器";
         if (!state.cameraHookReady) return "等待 cameraserver hook";
         if (!state.videoChannelReady) return state.visualUsesObs()
                 ? "等待新的 OBS H.264 帧，当前使用原生画面" : "等待本地视频帧";
+        if (state.videoFrameSize.isEmpty()) return getString(R.string.overview_waiting_frames);
+        if (!state.videoInputMinimumMet) return getString(R.string.overview_below_video_minimum);
         return "载荷已接入且有输入帧";
     }
 
-    private static String photoState(RuntimeState state) {
-        if (!state.photoEnabled && state.cameraEnabled) {
+    private String photoState(RuntimeState state) {
+        if (!state.photoEnabled && state.cameraHealthy()) {
             return "关闭，预览可替换，照片仍使用原生相机";
         }
-        if (!state.photoEnabled || !state.cameraHookReady || !state.videoChannelReady) {
+        if (!state.photoHealthy()) {
             return cameraState(state, state.photoEnabled);
         }
         if (state.cameraQueuedJpeg > 0) return "已向相机提交替换 JPEG";
@@ -936,7 +945,7 @@ public final class MainActivity extends Activity
     }
 
     private static String cameraOutputSummary(RuntimeState state) {
-        if ((!state.cameraEnabled && !state.photoEnabled) || !state.cameraHookReady)
+        if (!state.cameraHealthy() && !state.photoHealthy())
             return "";
         boolean direct = state.hasCameraOutputStats();
         boolean preview = state.hasCameraPreviewStats();

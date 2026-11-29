@@ -42,6 +42,8 @@
     <string name="overview_standby">画面已配置</string>
     <string name="overview_waiting_hook">等待系统相机接入</string>
     <string name="overview_waiting_frames">等待输入帧</string>
+    <string name="overview_below_video_minimum">输入低于 1080p，替换已暂停</string>
+    <string name="video_below_minimum_detail">手机实际收到 %1$s，目前使用原生相机。输入达到 1080p 后会继续替换。</string>
     <string name="open_source_settings">配置来源</string>
     <string name="change_source">更换来源</string>
     <string name="view_diagnostics">查看详情</string>

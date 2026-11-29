@@ -32,6 +32,7 @@ final class RuntimeState {
     final boolean audioRuntimeStock;
     final boolean videoChannelReady;
     final String videoFrameSize;
+    final boolean videoInputMinimumMet;
     final boolean audioChannelReady;
     final long cameraWrittenYuv;
     final long cameraWrittenJpeg;
@@ -80,8 +81,9 @@ final class RuntimeState {
         this.audioRuntimeStock = "stock".equals(values.get("audio_runtime"));
         this.videoChannelReady = flag(values, "video_channel_ready");
         String frameSize = values.getOrDefault("video_frame_size", "");
-        this.videoFrameSize = this.controllerVerified && this.videoChannelReady
+        this.videoFrameSize = controllerVerified && videoChannelReady
                 && frameSize.matches("[1-9][0-9]{0,3}x[1-9][0-9]{0,3}") ? frameSize : "";
+        this.videoInputMinimumMet = meetsCameraInputMinimum(videoFrameSize);
         this.audioChannelReady = flag(values, "audio_channel_ready");
         this.cameraWrittenYuv = counter(values, "camera_written_yuv");
         this.cameraWrittenJpeg = counter(values, "camera_written_jpeg");
@@ -145,11 +147,20 @@ final class RuntimeState {
     }
 
     boolean cameraHealthy() {
-        return cameraEnabled && videoFeederReady && cameraHookReady && videoChannelReady;
+        return cameraEnabled && videoFeederReady && cameraHookReady && videoInputMinimumMet;
     }
 
     boolean photoHealthy() {
-        return photoEnabled && videoFeederReady && cameraHookReady && videoChannelReady;
+        return photoEnabled && videoFeederReady && cameraHookReady && videoInputMinimumMet;
+    }
+
+    private static boolean meetsCameraInputMinimum(String size) {
+        if (size.isEmpty()) return false;
+        int separator = size.indexOf('x');
+        int width = Integer.parseInt(size.substring(0, separator));
+        int height = Integer.parseInt(size.substring(separator + 1));
+        // Same published-frame contract as meets_camera_input_minimum in native code.
+        return Math.min(width, height) >= 1080 && Math.max(width, height) >= 1920;
     }
 
     boolean hasCameraOutputStats() {

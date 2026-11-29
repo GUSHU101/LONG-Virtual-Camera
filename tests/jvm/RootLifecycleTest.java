@@ -247,6 +247,27 @@ public final class RootLifecycleTest {
                 true, true).hasCameraOutputStats(), "invalid counters must be absent");
     }
 
+    private static void checksMinimumCameraInput() throws Exception {
+        String enabled = snapshot("ok").replace("camera_enabled=0", "camera_enabled=1")
+                .replace("photo_enabled=0", "photo_enabled=1")
+                .replace("camera_hook_ready=0", "camera_hook_ready=1")
+                .replace("video_feeder_ready=0", "video_feeder_ready=1")
+                .replace("video_channel_ready=0", "video_channel_ready=1");
+        for (String size : new String[]{"", "unknown", "1280x720", "720x1280", "1920x1078",
+                "1918x1080"}) {
+            RuntimeState state = RuntimeState.parseController(enabled + "video_frame_size=" + size + "\n",
+                    true, true);
+            check(state.videoChannelReady && !state.cameraHealthy() && !state.photoHealthy(),
+                    "a running channel alone cannot qualify for 1080p replacement");
+        }
+        for (String size : new String[]{"1920x1080", "1080x1920", "1920x1440", "3840x2160"}) {
+            RuntimeState state = RuntimeState.parseController(enabled + "video_frame_size=" + size + "\n",
+                    true, true);
+            check(state.cameraHealthy() && state.photoHealthy(),
+                    "qualifying frames allow both visual modes");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         cancelsQueuedWork();
         interruptsRunningWork();
@@ -255,6 +276,7 @@ public final class RootLifecycleTest {
         verifiesLocalPreviewIdentity();
         verifiesRecoveryResult();
         checksCameraOutputStats();
+        checksMinimumCameraInput();
         System.out.println("Root lifecycle checks passed");
     }
 }
