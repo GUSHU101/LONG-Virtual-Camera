@@ -232,6 +232,9 @@
     <string name="proxy_start_blocked_redirect">启用被阻止。设备存在其他透明转发规则。</string>
     <string name="proxy_blocker_tun">启用条件未满足。检测到其他 TUN 接口。</string>
     <string name="proxy_blocker_redirect">启用条件未满足。检测到其他透明转发规则。</string>
+    <string name="proxy_blocker_detail_firewall">外部转发规则 %1$s %2$s · %3$s · %4$s</string>
+    <string name="proxy_blocker_detail_tun">外部 TUN 接口 %1$s</string>
+    <string name="proxy_blocker_detail_nftables">外部转发规则来自 nftables。</string>
     <string name="proxy_conflict_unknown">无法读取网络或防火墙状态，已暂停启动。</string>
     <string name="proxy_cancelled">本次代理操作已取消。</string>
     <string name="proxy_start_recovered">启动超时或状态丢失，已确认核心和路由恢复。</string>

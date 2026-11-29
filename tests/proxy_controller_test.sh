@@ -9,7 +9,9 @@ sed -e "s|/data/cr/proxy|$root|g" \
     -e 's|/dev/tun|/dev/null|' \
     -e "s|^export PATH=.*|export PATH=\"$root/bin:\$PATH\"|" "$launcher" | \
     sed -e '/# LONGVC_ROUTE_CHECKER/r lsposed-module/app/src/main/proxy/route-check.awk' \
-        -e '/# LONGVC_ROUTE_CHECKER/d' > "$root/control.sh"
+        -e '/# LONGVC_ROUTE_CHECKER/d' \
+        -e '/# LONGVC_FIREWALL_CHECKER/r lsposed-module/app/src/main/proxy/firewall-check.awk' \
+        -e '/# LONGVC_FIREWALL_CHECKER/d' > "$root/control.sh"
 
 cat > "$root/bin/id" <<'SH'
 #!/bin/sh
@@ -78,7 +80,31 @@ cat > "$root/bin/iptables-save" <<'SH'
 #!/bin/sh
 case "${NETWORK:-}" in
     unreadable_tables) exit 13 ;;
-    redirect) echo '-A OUTPUT -p tcp -j REDIRECT --to-ports 31001' ;;
+    redirect|redirect6)
+        case "$NETWORK:${0##*/}" in redirect:iptables-save|redirect6:ip6tables-save) ;; *) exit 0 ;; esac
+        cat <<'RULES'
+*mangle
+:PREROUTING ACCEPT [0:0]
+:relay - [0:0]
+:box-external - [0:0]
+-A PREROUTING -j relay
+-A relay -g box-external
+-A box-external -j TPROXY --on-port 31001
+COMMIT
+RULES
+        ;;
+    orphan|comment|incomplete)
+        cat <<'RULES'
+*nat
+:OUTPUT ACCEPT [0:0]
+:detached - [0:0]
+-A detached -p tcp -j REDIRECT --to-ports 31001
+RULES
+        if [ "$NETWORK" = comment ]; then
+            printf '%s\n' '-A OUTPUT -m comment --comment "mentions -j TPROXY and \"quoted\" text" -j ACCEPT'
+        fi
+        if [ "$NETWORK" != incomplete ]; then echo COMMIT; fi
+        ;;
 esac
 SH
 cp "$root/bin/iptables-save" "$root/bin/ip6tables-save"
@@ -95,10 +121,17 @@ control() { bash "$root/control.sh" "$@"; }
 [[ $(NETWORK=unreadable_firewall control start </dev/null || true) == proxy=conflict_unknown ]]
 [[ $(NETWORK=unreadable_tables control start </dev/null || true) == proxy=conflict_unknown ]]
 [[ $(NETWORK=redirect control start </dev/null || true) == proxy=competing_redirect ]]
+[[ $(NETWORK=redirect6 control start </dev/null || true) == proxy=competing_redirect ]]
 [[ $(NETWORK=foreign_tun control start </dev/null || true) == proxy=competing_tun ]]
-[[ $(NETWORK=redirect control status blockers) == $'proxy_blocker=redirect\nproxy=stopped' ]]
-[[ $(NETWORK=foreign_tun control status blockers) == $'proxy_blocker=tun\nproxy=stopped' ]]
+[[ $(NETWORK=redirect control status blockers) == $'proxy_blocker=redirect\nproxy_blocker_detail=ipv4 mangle PREROUTING box-external TPROXY\nproxy=stopped' ]]
+[[ $(NETWORK=redirect6 control status blockers) == $'proxy_blocker=redirect\nproxy_blocker_detail=ipv6 mangle PREROUTING box-external TPROXY\nproxy=stopped' ]]
+[[ $(NETWORK=foreign_tun control status blockers) == $'proxy_blocker=tun\nproxy_blocker_detail=tun vpn-test\nproxy=stopped' ]]
 [[ $(NETWORK=unreadable_tables control status blockers) == $'proxy_blocker=unknown\nproxy=stopped' ]]
+[[ $(NETWORK=incomplete control start </dev/null || true) == proxy=conflict_unknown ]]
+for state in orphan comment; do
+    [[ $(NETWORK=$state control status blockers) == $'proxy_blocker=none\nproxy=stopped' ]]
+    [[ $(NETWORK=$state control start </dev/null || true) == proxy=invalid_configuration ]]
+done
 [[ $(control status blockers) == $'proxy_blocker=none\nproxy=stopped' ]]
 for state in rule route link; do
     [[ $(NETWORK=$state control status) == proxy=residue ]]

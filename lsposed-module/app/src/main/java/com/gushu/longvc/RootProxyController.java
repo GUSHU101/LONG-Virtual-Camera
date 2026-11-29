@@ -25,9 +25,9 @@ final class RootProxyController {
     enum StartupBlocker { NONE, TUN, REDIRECT, UNKNOWN }
 
     record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location,
-                       StartupBlocker startupBlocker) {
+                       StartupBlocker startupBlocker, String blockerDetail) {
         Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
-            this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN);
+            this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN, "");
         }
         Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null, null); }
     }
@@ -116,7 +116,21 @@ final class RootProxyController {
             else if (result.hasLine("proxy_blocker=redirect")) blocker = StartupBlocker.REDIRECT;
             else if (result.hasLine("proxy_blocker=none")) blocker = StartupBlocker.NONE;
         }
-        return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker);
+        return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker,
+                blockerDetail(result, blocker));
+    }
+
+    private static String blockerDetail(RootShell.Result result, StartupBlocker blocker) {
+        for (String line : result.output.split("\\R")) {
+            boolean valid = switch (blocker) {
+                case TUN -> line.matches("proxy_blocker_detail=tun [A-Za-z0-9_.-]{1,15}");
+                case REDIRECT -> line.equals("proxy_blocker_detail=nftables") || line.matches(
+                        "proxy_blocker_detail=ipv[46] [a-z0-9_]{1,16} [A-Za-z0-9_.:-]{1,32} [A-Za-z0-9_.:-]{1,32} (TPROXY|REDIRECT)");
+                default -> false;
+            };
+            if (valid) return line.substring("proxy_blocker_detail=".length());
+        }
+        return "";
     }
 
     String test(ProxyProfile profile, String url, long generation) throws Exception {

@@ -53,6 +53,8 @@ def verify(apk: Path) -> None:
             raise ValueError("Proxy controller script must use LF line endings")
         if b"# LONGVC_ROUTE_CHECKER" in launcher or b"function cover(bits," not in launcher:
             raise ValueError("Proxy controller is missing its embedded route checker")
+        if b"# LONGVC_FIREWALL_CHECKER" in launcher or b"function chain_key(" not in launcher:
+            raise ValueError("Proxy controller is missing its embedded firewall checker")
         if b"GNU GENERAL PUBLIC LICENSE" not in archive.read(proxy + "LICENSE"):
             raise ValueError("Missing sing-box license")
         if b"https://github.com/SagerNet/sing-box/tree/" not in archive.read(proxy + "SOURCE"):

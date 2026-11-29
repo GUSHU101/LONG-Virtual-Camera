@@ -30,6 +30,12 @@ route_awk() {
 LONGVC_AWK
 }
 
+firewall_awk() {
+    network awk -f /proc/self/fd/3 3<<'LONGVC_FIREWALL_AWK'
+# LONGVC_FIREWALL_CHECKER
+LONGVC_FIREWALL_AWK
+}
+
 start_ticks() {
     sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{ if ($1 != "Z") print $20 }'
 }
@@ -316,16 +322,22 @@ signal_core() {
 
 competing_proxy() {
     conflict_kind=unknown
+    conflict_detail=''
     tunnels=$(network ip tuntap show 2>/dev/null) || return 2
-    if printf '%s\n' "$tunnels" | awk -F ':' -v own="$IFACE" 'NF && $1 != own { foreign=1 } END { exit !foreign }'; then
+    tunnel=$(printf '%s\n' "$tunnels" | awk -F ':' -v own="$IFACE" 'NF && $1 != own { print $1; exit }') || return 2
+    if [ -n "$tunnel" ]; then
         conflict_kind=tun
+        conflict_detail="tun $tunnel"
         return 1
     fi
     for dump in iptables-save ip6tables-save; do
         command -v "$dump" >/dev/null || return 2
         rules=$(network "$dump" 2>/dev/null) || return 2
-        if printf '%s\n' "$rules" | grep -Eq ' -j (TPROXY|REDIRECT)( |$)'; then
+        detail=$(printf '%s\n' "$rules" | firewall_awk) || return 2
+        if [ -n "$detail" ]; then
             conflict_kind=redirect
+            firewall_family=ipv4; [ "$dump" != ip6tables-save ] || firewall_family=ipv6
+            conflict_detail="$firewall_family $detail"
             return 1
         fi
     done
@@ -333,6 +345,7 @@ competing_proxy() {
         rules=$(network nft list ruleset 2>/dev/null) || return 2
         if printf '%s\n' "$rules" | grep -Eq '[[:space:]](tproxy|redirect)([[:space:];]|$)'; then
             conflict_kind=redirect
+            conflict_detail=nftables
             return 1
         fi
     elif [ -d /sys/module/nf_tables ]; then
@@ -637,6 +650,7 @@ case "$action" in
                 if [ "${2:-}" = blockers ]; then
                     competing_proxy || true
                     printf 'proxy_blocker=%s\n' "$conflict_kind"
+                    if [ -n "$conflict_detail" ]; then printf 'proxy_blocker_detail=%s\n' "$conflict_detail"; fi
                 fi
                 echo proxy=stopped
             fi

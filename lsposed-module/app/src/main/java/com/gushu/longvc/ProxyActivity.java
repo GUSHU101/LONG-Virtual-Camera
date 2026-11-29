@@ -65,6 +65,7 @@ public final class ProxyActivity extends Activity {
     private LinearLayout diagnostics;
     private TextView routeStatus;
     private TextView startupBlockerStatus;
+    private TextView startupBlockerDetails;
     private TextView controlResult;
     private TextView speedResult;
     private TextView locationStatus;
@@ -372,6 +373,8 @@ public final class ProxyActivity extends Activity {
         panel.addView(diagnosticToggle);
         diagnostics = vertical();
         panel.addView(diagnostics);
+        startupBlockerDetails = result(diagnostics);
+        startupBlockerDetails.setId(R.id.proxy_startup_blocker_detail);
         url = setupInput(diagnostics, label(diagnostics, R.string.proxy_url), new EditText(this), R.id.proxy_url_field,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         url.setSaveEnabled(false);
@@ -675,11 +678,24 @@ public final class ProxyActivity extends Activity {
             if (!label.contentEquals(startupBlockerStatus.getText())) startupBlockerStatus.setText(label);
             startupBlockerStatus.setVisibility(View.VISIBLE);
         }
+        String detail = describeStartupBlocker(observation.blockerDetail());
+        if (!detail.contentEquals(startupBlockerDetails.getText())) startupBlockerDetails.setText(detail);
+        startupBlockerDetails.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
         if (lastStartBlocked && "stopped".equals(observation.code())
                 && observation.startupBlocker() != RootProxyController.StartupBlocker.UNKNOWN) {
             lastStartBlocked = false;
             controlResult.setVisibility(View.GONE);
         }
+    }
+
+    private String describeStartupBlocker(String detail) {
+        if (detail.isEmpty()) return "";
+        if (detail.equals("nftables")) return getString(R.string.proxy_blocker_detail_nftables);
+        String[] fields = detail.split(" ");
+        if (fields.length == 2) return getString(R.string.proxy_blocker_detail_tun, fields[1]);
+        String family = fields[0].equals("ipv4") ? "IPv4" : "IPv6";
+        String chain = fields[2].equals(fields[3]) ? fields[2] : fields[2] + " → " + fields[3];
+        return getString(R.string.proxy_blocker_detail_firewall, family, fields[1], chain, fields[4]);
     }
 
     private String testAddress() {

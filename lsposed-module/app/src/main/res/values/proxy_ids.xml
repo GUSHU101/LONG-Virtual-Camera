@@ -2,6 +2,7 @@
     <item name="proxy_enable" type="id" />
     <item name="proxy_route_status" type="id" />
     <item name="proxy_startup_blocker" type="id" />
+    <item name="proxy_startup_blocker_detail" type="id" />
     <item name="proxy_speed" type="id" />
     <item name="proxy_location_lookup" type="id" />
     <item name="proxy_location_status" type="id" />

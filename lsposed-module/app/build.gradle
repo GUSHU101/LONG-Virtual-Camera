@@ -31,10 +31,11 @@ def generatedProxyAssetsDir = layout.buildDirectory.dir("generated/proxyControll
 def proxyStageScript = rootProject.file("../.github/scripts/stage-proxy-core.py")
 def proxyLauncher = file("src/main/proxy/longvc-proxy.sh")
 def proxyRouteChecker = file("src/main/proxy/route-check.awk")
+def proxyFirewallChecker = file("src/main/proxy/firewall-check.awk")
 def proxyCache = rootProject.file("../build/proxy-core")
 
 tasks.register("prepareProxyAssets") {
-    inputs.files(proxyStageScript, proxyLauncher, proxyRouteChecker, rootProject.file("../LICENSE"))
+    inputs.files(proxyStageScript, proxyLauncher, proxyRouteChecker, proxyFirewallChecker, rootProject.file("../LICENSE"))
     outputs.dir(generatedProxyAssetsDir)
     doLast {
         File output = new File(generatedProxyAssetsDir, "proxy/arm64-v8a")
@@ -44,7 +45,9 @@ tasks.register("prepareProxyAssets") {
         }.result.get().assertNormalExitValue()
         String launcher = proxyLauncher.getText("UTF-8")
         String checker = proxyRouteChecker.getText("UTF-8").stripTrailing()
-        new File(output, "longvc-proxy.sh").setText(launcher.replace("# LONGVC_ROUTE_CHECKER", checker), "UTF-8")
+        String firewallChecker = proxyFirewallChecker.getText("UTF-8").stripTrailing()
+        new File(output, "longvc-proxy.sh").setText(launcher.replace("# LONGVC_ROUTE_CHECKER", checker)
+                .replace("# LONGVC_FIREWALL_CHECKER", firewallChecker), "UTF-8")
     }
 }
 
