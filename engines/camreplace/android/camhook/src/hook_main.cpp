@@ -2257,10 +2257,12 @@ static cr::camhook::ReplacementOutcome replace_for_queue(ANWB* anb, int fence, C
   return outcome;
 }
 
-static void report_queue_stats() noexcept
+static void report_queue_stats(cr::camhook::ReplacementOutcome outcome) noexcept
 {
   const std::uint64_t n = g_hook_counters.callback_seen.load(std::memory_order_relaxed);
-  if (n <= 5 || (n % 30) == 0)
+  // A single still can arrive between periodic reports, with no subsequent
+  // camera callbacks. Publish its queue result before the client goes idle.
+  if (outcome == cr::camhook::ReplacementOutcome::JpegWritten || n <= 5 || (n % 30) == 0)
   {
     LOGI(OBF("camera_output v2 yuv=%d jpeg=%d raw10=%d unsupported=%d queued_yuv=%llu queued_jpeg=%llu queue_error=%llu").c_str(),
          g_stat_blit_ok.load(), g_stat_blob_ok.load(), g_stat_skip_raw10.load(),
@@ -2305,12 +2307,13 @@ static std::int32_t proxy_qbtc_surfaces(void* thiz, void* consumer, ANWB* anb,
                                         int fence, const std::vector<std::size_t>& surface_ids)
 {
   const auto modes = read_camera_modes(true);
+  auto outcome = cr::camhook::ReplacementOutcome::PassThrough;
   const auto status = cr::camhook::dispatch_queue(
-      g_hook_counters, modes.active(), [=] { return replace_for_queue(anb, fence, modes); },
+      g_hook_counters, modes.active(), [&] { return outcome = replace_for_queue(anb, fence, modes); },
       reinterpret_cast<qbtc_surfaces_t>(__atomic_load_n(&g_orig_qbtc_surfaces, __ATOMIC_ACQUIRE)),
       thiz, consumer, anb, fence, surface_ids);
   if (modes.active())
-    report_queue_stats();
+    report_queue_stats(outcome);
   return status;
 }
 
@@ -2318,12 +2321,13 @@ static std::int32_t proxy_qbtc_legacy(void* thiz, void* consumer, ANWB* anb,
                                       int fence)
 {
   const auto modes = read_camera_modes(true);
+  auto outcome = cr::camhook::ReplacementOutcome::PassThrough;
   const auto status = cr::camhook::dispatch_queue(
-      g_hook_counters, modes.active(), [=] { return replace_for_queue(anb, fence, modes); },
+      g_hook_counters, modes.active(), [&] { return outcome = replace_for_queue(anb, fence, modes); },
       reinterpret_cast<qbtc_legacy_t>(__atomic_load_n(&g_orig_qbtc_legacy, __ATOMIC_ACQUIRE)),
       thiz, consumer, anb, fence);
   if (modes.active())
-    report_queue_stats();
+    report_queue_stats(outcome);
   return status;
 }
 
