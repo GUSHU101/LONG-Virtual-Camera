@@ -118,11 +118,12 @@ class LsposedModuleContractTests(unittest.TestCase):
         action = controller.split("RuntimeState run(Action action)", 1)[1].split("RuntimeState stageVideo", 1)[0]
         self.assertIn('case ARM_CAMERA -> "camera_arm_failed"', action)
         self.assertIn('case ARM_PHOTO -> "photo_arm_failed"', action)
-        self.assertLess(action.index("cameraError != null && isCameraStartPaused()"),
+        self.assertLess(action.index("cameraError != null && startupFailure != 0"),
                         action.index("installer.install()"))
         self.assertIn('initFailed && result.hasLine("camera_init=output_unavailable")', action)
-        self.assertLess(action.index("cameraStartPaused = true"), action.index("camera_recovery=unverified"))
-        self.assertIn("private static volatile boolean cameraStartPaused", controller)
+        self.assertIn('initFailed && result.hasLine("camera_init=hook_install_failed")', action)
+        self.assertLess(action.index("cameraStartFailure = startupFailure"), action.index("camera_recovery=unverified"))
+        self.assertIn("private static volatile int cameraStartFailure", controller)
         self.assertIn("!isCameraStartPaused() && state.cameraHookReady", controller)
 
         native = ROOT / "engines/camreplace/android"
@@ -130,6 +131,7 @@ class LsposedModuleContractTests(unittest.TestCase):
         injector = (native / "injector/src/main.cpp").read_text(encoding="utf-8")
         self.assertEqual(camera.count("return cr::media::kCameraOutputUnavailable;"), 1)
         self.assertIn("camera_init=output_unavailable", injector)
+        self.assertIn("camera_init=hook_install_failed", injector)
 
     def test_manifest_limits_permissions_and_disables_backup(self) -> None:
         manifest_path = MODULE / "AndroidManifest.xml"

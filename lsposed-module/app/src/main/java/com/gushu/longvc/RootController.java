@@ -33,7 +33,7 @@ final class RootController {
         }
     }
 
-    private static volatile boolean cameraStartPaused;
+    private static volatile int cameraStartFailure;
 
     private final RootShell shell = new RootShell();
     private final PayloadInstaller installer;
@@ -58,7 +58,7 @@ final class RootController {
     }
 
     static boolean isCameraStartPaused() {
-        return cameraStartPaused;
+        return cameraStartFailure != 0;
     }
 
     RuntimeState run(Action action) throws IOException, InterruptedException {
@@ -67,8 +67,9 @@ final class RootController {
             case ARM_PHOTO -> "photo_arm_failed";
             default -> null;
         };
-        if (cameraError != null && isCameraStartPaused()) {
-            throw new CameraActionException("Camera output interface unavailable", R.string.camera_output_unavailable);
+        int startupFailure = cameraStartFailure;
+        if (cameraError != null && startupFailure != 0) {
+            throw new CameraActionException("Camera start is paused", startupFailure);
         }
         if (action.requiresNativePayload) {
             if (!installer.isCurrent()) installer.install();
@@ -83,15 +84,18 @@ final class RootController {
                 || !result.hasLine("action=" + action.command)) {
             if (cameraError != null) {
                 boolean initFailed = result.reportsFailure(cameraError, "cr_injector: FAIL rc=17");
-                boolean outputUnavailable = initFailed && result.hasLine("camera_init=output_unavailable");
-                if (outputUnavailable) cameraStartPaused = true;
+                if (initFailed && result.hasLine("camera_init=output_unavailable")) {
+                    startupFailure = R.string.camera_output_unavailable;
+                } else if (initFailed && result.hasLine("camera_init=hook_install_failed")) {
+                    startupFailure = R.string.camera_hook_install_failed;
+                }
+                if (startupFailure != 0) cameraStartFailure = startupFailure;
                 if (result.reportsFailure(cameraError, "camera_recovery=unverified")) {
                     throw new CameraActionException("Camera recovery could not be verified",
                             R.string.camera_recovery_failed);
                 }
-                if (outputUnavailable) {
-                    throw new CameraActionException("Camera output interface unavailable",
-                            R.string.camera_output_unavailable);
+                if (startupFailure != 0) {
+                    throw new CameraActionException("Camera output setup failed", startupFailure);
                 }
                 if (initFailed) {
                     throw new CameraActionException("Camera module initialization failed (rc=17)",

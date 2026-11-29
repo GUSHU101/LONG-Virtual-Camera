@@ -2440,8 +2440,15 @@ static void try_hook_video_encoder_buffers()
 
 static int try_hook_primary()
 {
-  shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false);
+  const int init_error = shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false);
+  if (init_error != SHADOWHOOK_ERRNO_OK)
+  {
+    LOGE("camera hook engine initialization failed: %d (%s)",
+         init_error, shadowhook_to_errmsg(init_error));
+    return cr::media::kCameraHookInstallFailed;
+  }
 
+  bool install_failed = false;
   auto try_one = [&](cr::camhook::TargetAbiDescriptor abi) -> bool
   {
     auto libcameraservice = OBF("libcameraservice.so");
@@ -2465,6 +2472,7 @@ static int try_hook_primary()
       {
         if (!__atomic_load_n(original, __ATOMIC_ACQUIRE))
         {
+          install_failed = true;
           LOGE(OBF("hook returned no original target; rolling back").c_str());
           shadowhook_unhook(stub);
           continue;
@@ -2477,9 +2485,14 @@ static int try_hook_primary()
                  : OBF("legacy").c_str());
         return true;
       }
+      const int error = shadowhook_get_errno();
+      if (error != SHADOWHOOK_ERRNO_HOOK_DLSYM)
+      {
+        install_failed = true;
+        LOGW("camera output hook rejected in %s: %d (%s)",
+             lib, error, shadowhook_to_errmsg(error));
+      }
     }
-    LOGW(OBF("qbtc try %.40s… → %s").c_str(), abi.symbol,
-         shadowhook_to_errmsg(shadowhook_get_errno()));
     return false;
   };
   if (try_one({OBF("_ZN7android7camera319Camera3OutputStream21queueBufferToConsumerERNS_2spI13ANativeWindowEEP19ANativeWindowBufferiRKNSt3__16vectorImNS8_"
@@ -2514,7 +2527,9 @@ static int try_hook_primary()
   // is not a calling convention. Only exact, reviewed mangled signatures may
   // enter proxy_qbtc. Unknown firmware fails closed instead of guessing a C++
   // parameter layout and crashing cameraserver.
-  return -1;
+  if (install_failed)
+    return cr::media::kCameraHookInstallFailed;
+  return cr::media::kCameraOutputUnavailable;
 }
 
 extern "C" __attribute__((visibility("default" /*OBF_SKIP*/))) int cr_camhook_shutdown();
@@ -2539,8 +2554,8 @@ extern "C" __attribute__((visibility("default" /*OBF_SKIP*/))) int cr_camhook_in
   g_pixel5_raw10 = pixel5_stock_android14();
   open_shm();
 
-  int hook_rc = -1;
-  if (try_hook_primary() == 0)
+  const int hook_rc = try_hook_primary();
+  if (hook_rc == 0)
   {
     try_hook_preview_spacer();
     try_hook_video_encoder_buffers();
@@ -2551,15 +2566,6 @@ extern "C" __attribute__((visibility("default" /*OBF_SKIP*/))) int cr_camhook_in
       else
         LOGW("camera RAW10: capture metadata ABI unavailable");
     }
-    hook_rc = 0;
-  }
-  else
-  {
-    LOGE(OBF("reviewed queueBufferToConsumer ABI not found; refusing unsafe fallback").c_str());
-  }
-
-  if (hook_rc == 0)
-  {
     // The root controller pre-creates this owner-restricted marker for
     // cameraserver. Failure to open it keeps host verification fail-closed.
     int fd = open(OBF("/data/cr/camhook.ready").c_str(), O_WRONLY | O_TRUNC | O_CLOEXEC);
@@ -2586,9 +2592,9 @@ extern "C" __attribute__((visibility("default" /*OBF_SKIP*/))) int cr_camhook_in
     return 0;
   }
 
-  LOGE(OBF("no supported camera symbol found — hook not installed").c_str());
+  LOGE("camera replacement was not installed (init=%d)", hook_rc);
   g_installed = false;
-  return cr::media::kCameraOutputUnavailable;
+  return hook_rc;
 }
 
 extern "C" __attribute__((visibility("default" /*OBF_SKIP*/))) int cr_camhook_shutdown()
