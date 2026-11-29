@@ -418,6 +418,28 @@ wait_service() {
   return 1
 }
 
+wait_camera_devices() {
+  local expected_pid=$1 started uptime attempts=0
+  read -r started _ < /proc/uptime || return 1
+  # Binder registration can precede HAL enumeration, including when the
+  # provider restarts while the same CameraService process is still alive.
+  while [ "$attempts" -lt 20 ]; do
+    [ -n "$expected_pid" ] && [ "$(pidof cameraserver 2>/dev/null)" = "$expected_pid" ] ||
+      return 1
+    if dumpsys -t 1 media.camera -v 0 2>/dev/null |
+       awk 'NR <= 20 && /^Number of camera devices: [1-9][0-9]*[[:space:]]*$/ { found = 1 }
+            END { exit !found }'; then
+      [ "$(pidof cameraserver 2>/dev/null)" = "$expected_pid" ]
+      return $?
+    fi
+    read -r uptime _ < /proc/uptime || return 1
+    [ "$(("${uptime%%.*}" - "${started%%.*}"))" -lt 10 ] || return 1
+    attempts=$((attempts + 1))
+    sleep 0.5
+  done
+  return 1
+}
+
 camera_packages() {
   dumpsys media.camera 2>/dev/null |
     awk '
@@ -445,7 +467,6 @@ remember_and_close_camera() {
 }
 
 restore_camera() {
-  sleep 0.6
   if [ -s "$LAST_CAM" ]; then
     while IFS= read -r restore_pkg; do
       [ -n "$restore_pkg" ] || continue
@@ -473,7 +494,12 @@ prepare_audio_ready() {
 }
 
 ensure_camera_hook() {
-  hook_pid cameraserver "$CAM_READY" >/dev/null 2>&1 && return 0
+  local ready_camera_pid
+  if ready_camera_pid=$(hook_pid cameraserver "$CAM_READY" 2>/dev/null); then
+    wait_camera_devices "$ready_camera_pid" && return 0
+    say "camera_devices=not_ready"
+    return 1
+  fi
 
   remember_and_close_camera
   # Keep a healthy stock service running. A restart is only needed if
@@ -497,10 +523,17 @@ ensure_camera_hook() {
     installed_camera_pid=$(hook_pid cameraserver "$CAM_READY" 2>/dev/null) ||
       inject_rc=1
   fi
-  restore_camera
-  [ "$inject_rc" -eq 0 ] || return "$inject_rc"
+  if [ "$inject_rc" -ne 0 ]; then
+    restore_camera
+    return "$inject_rc"
+  fi
   # The service can exit as its clients reconnect. Check the same live
   # process before a caller installs its lease flag and reports success.
+  if ! wait_camera_devices "$installed_camera_pid"; then
+    say "camera_devices=not_ready"
+    return 1
+  fi
+  restore_camera
   sleep 1
   [ -n "$installed_camera_pid" ] &&
     [ "$(hook_pid cameraserver "$CAM_READY" 2>/dev/null)" = "$installed_camera_pid" ]
@@ -779,13 +812,16 @@ reconcile_stale_leases() {
 }
 
 unload_camera_hook() {
-  local marker_rc=0
+  local marker_rc=0 restored_camera_pid
   if ! old_camera_pid=$(mapped_hook_pid cameraserver); then
     rm -f "$CAM_READY" && wait_service cameraserver &&
-      [ "$(camera_runtime_state)" = stock ]
-    return $?
+      [ "$(camera_runtime_state)" = stock ] &&
+      restored_camera_pid=$(pidof cameraserver 2>/dev/null) &&
+      wait_camera_devices "$restored_camera_pid" || return 1
+    restore_camera
+    return 0
   fi
-  remember_and_close_camera
+  [ -s "$LAST_CAM" ] || remember_and_close_camera
   rm -f "$CAM_READY" || marker_rc=1
   if ! killall -q cameraserver >/dev/null 2>&1 &&
      ! killall cameraserver >/dev/null 2>&1; then
@@ -793,8 +829,9 @@ unload_camera_hook() {
     return 1
   fi
   if ! wait_service cameraserver "$old_camera_pid" ||
-     [ "$(camera_runtime_state)" != stock ]; then
-    restore_camera
+     [ "$(camera_runtime_state)" != stock ] ||
+     ! restored_camera_pid=$(pidof cameraserver 2>/dev/null) ||
+     ! wait_camera_devices "$restored_camera_pid"; then
     return 1
   fi
   restore_camera

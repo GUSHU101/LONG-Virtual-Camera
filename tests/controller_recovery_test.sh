@@ -38,6 +38,7 @@ MIC_MODE=$fixture/mic_mode
 
   reported_pid=42 map_result=2
   wait_service() { return 0; }
+  wait_camera_devices() { [[ $1 == "$reported_pid" ]]; }
   touch "$CAM_READY"
   if unload_camera_hook; then exit 1; fi
   [[ ! -e "$CAM_READY" ]]
@@ -143,6 +144,30 @@ camera_dump=$'Active Camera Clients:\n[\n(Camera ID: 0, Client Package Name: com
 [[ $(camera_packages) == com.example.active ]]
 
 (
+  camera_count=0 iterations=0 current_pid=42 check=delayed
+  pidof() { printf '%s\n' "$current_pid"; }
+  dumpsys() {
+    [[ $* == '-t 1 media.camera -v 0' ]] || return 1
+    printf 'Number of camera devices: %s\n' "$camera_count"
+  }
+  sleep() {
+    iterations=$((iterations + 1))
+    case "$check:$iterations" in
+      delayed:3) camera_count=2 ;;
+      swap:1) current_pid=43; camera_count=2 ;;
+    esac
+  }
+  wait_camera_devices 42
+  [[ $iterations == 3 ]]
+  camera_count=0 iterations=0 check=empty
+  if wait_camera_devices 42; then exit 1; fi
+  [[ $iterations == 20 ]]
+  camera_count=0 iterations=0 check=swap
+  if wait_camera_devices 42; then exit 1; fi
+  [[ $iterations == 1 ]]
+)
+
+(
   stops=0
   stop_video_passthrough() { stops=$((stops + 1)); }
   unload_camera_hook() { exit 7; }
@@ -169,6 +194,7 @@ camera_dump=$'Active Camera Clients:\n[\n(Camera ID: 0, Client Package Name: com
   kill() { killed_pid=$2; }
   sleep() { :; }
   prepare_camera_ready() { return 0; }
+  wait_camera_devices() { [[ $1 == 42 && $devices_ready == 1 ]]; }
   remember_and_close_camera() { activation=loading; }
   restore_camera() { activation=reopened; }
   hook_pid() {
@@ -178,7 +204,7 @@ camera_dump=$'Active Camera Clients:\n[\n(Camera ID: 0, Client Package Name: com
       *) return 1 ;;
     esac
   }
-  activation=off reopened_pid=42 mapped_pid= killed_pid=
+  activation=off reopened_pid=42 mapped_pid= killed_pid= devices_ready=1
   ensure_camera_hook || exit 1
   [[ -z $killed_pid ]]
   activation=off reopened_pid=43 mapped_pid=40
@@ -186,6 +212,8 @@ camera_dump=$'Active Camera Clients:\n[\n(Camera ID: 0, Client Package Name: com
   [[ $killed_pid == 40 ]]
   activation=off reopened_pid= mapped_pid=
   if ensure_camera_hook; then exit 1; fi
+  activation=off reopened_pid=42 devices_ready=0
+  [[ $(ensure_camera_hook || true) == camera_devices=not_ready ]]
 )
 
 (

@@ -34,6 +34,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <thread>
 #include <vector>
 #include "util/Obf.h"
@@ -1885,34 +1886,38 @@ struct ScaledCameraFrame
 static std::mutex g_scaled_camera_mutex;
 static std::array<ScaledCameraFrame, 2> g_scaled_camera_frames;
 static size_t g_scaled_camera_next = 0;
-static uint64_t g_scaled_camera_hits = 0, g_scaled_camera_renders = 0;
+static std::mutex g_scaled_uhd_mutex;
+static std::array<ScaledCameraFrame, 1> g_scaled_uhd_frames;
+static size_t g_scaled_uhd_next = 0;
+static std::atomic<uint64_t> g_scaled_camera_hits{0}, g_scaled_camera_renders{0};
 static std::atomic<unsigned> g_camera_color_remaps{0};
 
-// The caller holds g_scaled_camera_mutex until it has copied the pixels.
+// The caller holds the cache's mutex until it has copied the pixels.
 // A preview and analysis output can consume the same geometry at once.
-static const uint8_t* scaled_camera_frame(const PinnedSlot& source, int width, int height,
+static const uint8_t* scaled_camera_frame(std::span<ScaledCameraFrame> frames, size_t& next,
+                                          const PinnedSlot& source, int width, int height,
                                           unsigned zoom, bool lanczos,
                                           cr::camhook::YuvEncoding input,
                                           cr::camhook::YuvEncoding output)
 {
-  auto match = std::find_if(g_scaled_camera_frames.begin(), g_scaled_camera_frames.end(),
+  auto match = std::find_if(frames.begin(), frames.end(),
       [=](const ScaledCameraFrame& item) {
         return item.width == width && item.height == height && item.zoom == zoom &&
                item.encoding == output && item.lanczos == lanczos;
       });
-  auto& entry = match != g_scaled_camera_frames.end()
-                    ? *match : g_scaled_camera_frames[g_scaled_camera_next];
-  if (match == g_scaled_camera_frames.end())
-    g_scaled_camera_next = (g_scaled_camera_next + 1) % g_scaled_camera_frames.size();
+  const bool matched = match != frames.end();
+  auto& entry = matched ? *match : frames[next];
+  if (!matched)
+    next = (next + 1) % frames.size();
 
-  if (match != g_scaled_camera_frames.end() && entry.generation == source.generation &&
+  if (matched && entry.generation == source.generation &&
       entry.sequence == source.frame_seq)
   {
     const auto hits = ++g_scaled_camera_hits;
     if (hits == 1 || hits % 300 == 0)
       LOGI("camera output cache: reused=%llu rendered=%llu size=%dx%d",
            static_cast<unsigned long long>(hits),
-           static_cast<unsigned long long>(g_scaled_camera_renders), width, height);
+           static_cast<unsigned long long>(g_scaled_camera_renders.load()), width, height);
     return entry.pixels.get();
   }
 
@@ -2099,13 +2104,22 @@ static cr::camhook::ReplacementOutcome overwrite_nv21(ANWB* anb, int fence,
       cr::camhook::camera_sdr_yuv_encoding(g_return_dataspace).value_or(input_encoding);
   const bool reuse_uhd_scale = g_blit_fn == cr_nv21_blit && (int64_t) sw * sh > 2560LL * 1440LL &&
                                (crop.width != W || crop.height != H);
-  std::unique_lock<std::mutex> scaled_guard(g_scaled_camera_mutex, std::defer_lock);
+  const int64_t output_pixels = static_cast<int64_t>(W) * H;
+  const bool uhd = output_pixels > 1920LL * 1080LL;
+  std::unique_lock<std::mutex> scaled_guard(uhd ? g_scaled_uhd_mutex : g_scaled_camera_mutex,
+                                            std::defer_lock);
   if ((reuse_uhd_scale || input_encoding != output_encoding) &&
-      (int64_t) W * H <= 1920LL * 1080LL)
+      output_pixels <= 3840LL * 2160LL)
   {
     scaled_guard.lock();
     const bool lanczos = view.vu && g_blit_fn == cr_nv21_blit_lanczos;
-    if (const auto* scaled = scaled_camera_frame(source, W, H, zoom, lanczos,
+    // Work in cached CPU memory before copying to the recorder's mapped
+    // buffer. Reading those gralloc planes back for color conversion can
+    // stall the camera pipeline. Keep the UHD slot separate from preview.
+    const std::span<ScaledCameraFrame> frames = uhd ? std::span<ScaledCameraFrame>(g_scaled_uhd_frames)
+                                                    : std::span<ScaledCameraFrame>(g_scaled_camera_frames);
+    size_t& next = uhd ? g_scaled_uhd_next : g_scaled_camera_next;
+    if (const auto* scaled = scaled_camera_frame(frames, next, source, W, H, zoom, lanczos,
                                                  input_encoding, output_encoding))
     {
       pixels = scaled;
@@ -2139,9 +2153,8 @@ static cr::camhook::ReplacementOutcome overwrite_nv21(ANWB* anb, int fence,
                              (int) view.ystride, (int) view.uvstride, zoom);
 
   source.release_read();
-  // Larger streams bypass the packed-frame cache. Correct the mapped
-  // planes directly so 4K recording keeps its requested color encoding
-  // without allocating another full-resolution image.
+  // An allocation failure or a stream beyond the cache cap still needs the
+  // correct SDR encoding. Transform its mapped planes as a fallback.
   if (!scaled_guard.owns_lock() && input_encoding != output_encoding)
     cr::camhook::remap_yuv420_color(view.y, view.cb, view.cr, W, H,
                                     view.ystride, view.uvstride, view.vu ? 2 : 1,

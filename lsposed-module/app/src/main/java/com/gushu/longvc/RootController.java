@@ -97,6 +97,10 @@ final class RootController {
                 if (startupFailure != 0) {
                     throw new CameraActionException("Camera output setup failed", startupFailure);
                 }
+                if (result.reportsFailure(cameraError, "camera_devices=not_ready")) {
+                    throw new CameraActionException("Camera devices did not become ready",
+                            R.string.camera_devices_not_ready);
+                }
                 if (initFailed) {
                     throw new CameraActionException("Camera module initialization failed (rc=17)",
                             R.string.camera_initialization_failed);
