@@ -421,6 +421,7 @@ wait_service() {
 wait_camera_devices() {
   local expected_pid=$1 started uptime attempts=0
   read -r started _ < /proc/uptime || return 1
+  started=${started%%.*}
   # Binder registration can precede HAL enumeration, including when the
   # provider restarts while the same CameraService process is still alive.
   while [ "$attempts" -lt 20 ]; do
@@ -433,7 +434,8 @@ wait_camera_devices() {
       return $?
     fi
     read -r uptime _ < /proc/uptime || return 1
-    [ "$(("${uptime%%.*}" - "${started%%.*}"))" -lt 10 ] || return 1
+    uptime=${uptime%%.*}
+    [ "$((uptime - started))" -lt 10 ] || return 1
     attempts=$((attempts + 1))
     sleep 0.5
   done
