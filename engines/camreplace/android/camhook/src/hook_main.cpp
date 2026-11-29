@@ -2106,9 +2106,10 @@ static cr::camhook::ReplacementOutcome overwrite_nv21(ANWB* anb, int fence,
                                (crop.width != W || crop.height != H);
   const int64_t output_pixels = static_cast<int64_t>(W) * H;
   const bool uhd = output_pixels > 1920LL * 1080LL;
+  const bool fuse_range = uhd && cr::camhook::differs_only_in_range(input_encoding, output_encoding);
   std::unique_lock<std::mutex> scaled_guard(uhd ? g_scaled_uhd_mutex : g_scaled_camera_mutex,
                                             std::defer_lock);
-  if ((reuse_uhd_scale || input_encoding != output_encoding) &&
+  if (!fuse_range && (reuse_uhd_scale || input_encoding != output_encoding) &&
       output_pixels <= 3840LL * 2160LL)
   {
     scaled_guard.lock();
@@ -2143,7 +2144,12 @@ static cr::camhook::ReplacementOutcome overwrite_nv21(ANWB* anb, int fence,
     return cr::camhook::ReplacementOutcome::PassThrough;
   }
 
-  if (view.vu)
+  if (fuse_range)
+    cr_nv21_blit_range_zoom(pixels, sw, sh, view.y, view.vu ? view.vu : view.cr,
+                            view.vu ? nullptr : view.cb, W, H, (int) view.ystride,
+                            (int) view.uvstride, view.uv_swapped, zoom,
+                            cr::camhook::is_full_range(output_encoding));
+  else if (view.vu)
     blit_adaptive(pixels, sw, sh,
                   view.y, view.vu, W, H, (int) view.ystride,
                   (int) view.uvstride, view.uv_swapped ? 1 : 0, zoom);
@@ -2155,7 +2161,7 @@ static cr::camhook::ReplacementOutcome overwrite_nv21(ANWB* anb, int fence,
   source.release_read();
   // An allocation failure or a stream beyond the cache cap still needs the
   // correct SDR encoding. Transform its mapped planes as a fallback.
-  if (!scaled_guard.owns_lock() && input_encoding != output_encoding)
+  if (!fuse_range && !scaled_guard.owns_lock() && input_encoding != output_encoding)
     cr::camhook::remap_yuv420_color(view.y, view.cb, view.cr, W, H,
                                     view.ystride, view.uvstride, view.vu ? 2 : 1,
                                     view.uv_swapped, input_encoding, output_encoding);

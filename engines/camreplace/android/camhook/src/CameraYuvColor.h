@@ -23,6 +23,16 @@ constexpr YuvEncoding sdr_yuv_encoding(bool bt709, bool full) noexcept
   return static_cast<YuvEncoding>((bt709 ? 1u : 0u) | (full ? 2u : 0u));
 }
 
+constexpr bool differs_only_in_range(YuvEncoding first, YuvEncoding second) noexcept
+{
+  return (static_cast<unsigned>(first) ^ static_cast<unsigned>(second)) == 2u;
+}
+
+constexpr bool is_full_range(YuvEncoding encoding) noexcept
+{
+  return (static_cast<unsigned>(encoding) & 2u) != 0;
+}
+
 // Only correct streams with a reviewed SDR matrix, transfer and range.
 // The bit layout is Android ADataSpace, available before the NDK constants.
 constexpr std::optional<YuvEncoding> camera_sdr_yuv_encoding(uint32_t dataspace) noexcept

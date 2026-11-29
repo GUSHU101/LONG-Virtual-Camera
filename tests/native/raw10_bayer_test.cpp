@@ -61,9 +61,52 @@ static void verify_padded_color_planes(int width, int height, int chroma_step, b
   }
 }
 
+static void verify_fused_range_scale(int width, int height, unsigned zoom, bool full)
+{
+  using cr::camhook::YuvEncoding;
+  constexpr int source_width = 34, source_height = 26;
+  constexpr uint8_t padding = 0xa5;
+  std::array<uint8_t, source_width * source_height * 3 / 2> input{};
+  for (size_t i = 0; i < input.size(); ++i)
+    input[i] = static_cast<uint8_t>((i * 73 + i / 13) & 255);
+  const int y_stride = width + 7;
+  for (const int layout : {0, 1, 2})
+  {
+    const bool planar = layout == 2;
+    const bool uv = layout == 1;
+    const int c_stride = (planar ? width / 2 : width) + 5;
+    const size_t plane_bytes = static_cast<size_t>(c_stride) * (height / 2);
+    std::vector<uint8_t> y(y_stride * height, padding);
+    std::vector<uint8_t> chroma((planar ? 2 : 1) * plane_bytes, padding);
+    auto expected_y = y;
+    auto expected_chroma = chroma;
+    auto* expected_cb = expected_chroma.data() + (planar ? plane_bytes : uv ? 0 : 1);
+    auto* expected_cr = expected_chroma.data() + (uv ? 1 : 0);
+    if (planar)
+      cr_nv21_blit_planar_zoom(input.data(), source_width, source_height,
+                              expected_y.data(), expected_cb, expected_cr,
+                              width, height, y_stride, c_stride, zoom);
+    else
+      cr_nv21_blit_zoom(input.data(), source_width, source_height, expected_y.data(),
+                        expected_chroma.data(), width, height, y_stride, c_stride, uv, zoom);
+    cr::camhook::remap_yuv420_color(expected_y.data(), expected_cb, expected_cr,
+                                   width, height, y_stride, c_stride, planar ? 1 : 2, uv,
+                                   full ? YuvEncoding::Bt709Limited : YuvEncoding::Bt709Full,
+                                   full ? YuvEncoding::Bt709Full : YuvEncoding::Bt709Limited);
+
+    cr_nv21_blit_range_zoom(input.data(), source_width, source_height, y.data(),
+                             chroma.data(), planar ? chroma.data() + plane_bytes : nullptr,
+                             width, height, y_stride, c_stride, uv, zoom, full);
+    assert(y == expected_y && chroma == expected_chroma);
+  }
+}
+
 int main()
 {
   using cr::camhook::YuvEncoding;
+  verify_fused_range_scale(34, 26, CR_NV21_ZOOM_ONE, true);
+  verify_fused_range_scale(102, 58, 1434, true);
+  verify_fused_range_scale(102, 58, 1434, false);
   verify_padded_color_planes(34, 6, 1, false);
   verify_padded_color_planes(34, 6, 2, false);
   verify_padded_color_planes(3840, 2160, 2, true);

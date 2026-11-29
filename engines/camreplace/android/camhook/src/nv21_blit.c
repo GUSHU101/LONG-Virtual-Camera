@@ -97,6 +97,37 @@ typedef enum
   SplitPairs // Separate V and U destinations
 } OutputOrder;
 
+enum { RangeShift = 12, RangeUnit = 1 << RangeShift };
+
+typedef struct
+{
+  int16_t scale;
+  int bias;
+  uint8_t low;
+  uint8_t high;
+} SampleRange;
+
+static SampleRange range_conversion(int output_full, int chroma)
+{
+  const int limited_span = chroma ? 224 : 219;
+  const int input_span = output_full ? limited_span : 255;
+  const int output_span = output_full ? 255 : limited_span;
+  const int scale = (output_span * RangeUnit + input_span / 2) / input_span;
+  const int input_center = chroma ? 128 : (output_full ? 16 : 0);
+  const int output_center = chroma ? 128 : (output_full ? 0 : 16);
+  return (SampleRange) {(int16_t) scale, output_center * RangeUnit - input_center * scale,
+                        output_full ? 0 : 16, output_full ? 255 : (chroma ? 240 : 235)};
+}
+
+static inline uint8_t remap_sample(uint8_t value, const SampleRange* range)
+{
+  if (!range)
+    return value;
+  const int mapped = (range->scale * value + range->bias + RangeUnit / 2) >> RangeShift;
+  return (uint8_t) (mapped < range->low ? range->low :
+                    (mapped > range->high ? range->high : mapped));
+}
+
 static uint32_t axis_step(int source, int dest)
 {
   return dest > 1 ? (uint32_t) (((uint64_t) (source - 1) << 16) /
@@ -118,6 +149,16 @@ static AxisSample axis_sample(int pos, int last_dest, int last_source,
 }
 
 #ifdef CR_BLIT_NEON
+static inline uint8x8_t remap_eight(uint8x8_t values, const SampleRange* range)
+{
+  const int16x8_t widened = vreinterpretq_s16_u16(vmovl_u8(values));
+  const int32x4_t bias = vdupq_n_s32(range->bias);
+  const int32x4_t low = vmlal_n_s16(bias, vget_low_s16(widened), range->scale);
+  const int32x4_t high = vmlal_high_n_s16(bias, widened, range->scale);
+  return vqmovn_u16(vcombine_u16(vqrshrun_n_s32(low, RangeShift),
+                                 vqrshrun_n_s32(high, RangeShift)));
+}
+
 static inline uint16x8_t blend_eight(uint16x8_t a, uint16x8_t b,
                                      uint16x8_t wa, uint16x8_t wb)
 {
@@ -216,9 +257,9 @@ static void horizontal_row(const uint8_t* source, uint8_t* scaled,
 
 static void write_row(const uint8_t* top, const uint8_t* bottom,
                       uint8_t* dest, uint8_t* dest_u, int bytes,
-                      OutputOrder order, uint16_t fraction)
+                      OutputOrder order, uint16_t fraction, const SampleRange* range)
 {
-  if (fraction == 0 && order == CopyOrder)
+  if (fraction == 0 && order == CopyOrder && !range)
   {
     memcpy(dest, top, (size_t) bytes);
     return;
@@ -240,6 +281,12 @@ static void write_row(const uint8_t* top, const uint8_t* bottom,
           vmovl_high_u8(other), wa, wb);
       values = vcombine_u8(vmovn_u16(low), vmovn_u16(high));
     }
+    if (range)
+    {
+      values = vcombine_u8(remap_eight(vget_low_u8(values), range),
+                           remap_eight(vget_high_u8(values), range));
+      values = vminq_u8(vmaxq_u8(values, vdupq_n_u8(range->low)), vdupq_n_u8(range->high));
+    }
     if (order == SplitPairs)
     {
       const uint8x8_t low = vget_low_u8(values);
@@ -256,13 +303,13 @@ static void write_row(const uint8_t* top, const uint8_t* bottom,
   if (order == CopyOrder)
   {
     for (; x < bytes; ++x)
-      dest[x] = blend(top[x], bottom[x], fraction);
+      dest[x] = remap_sample(blend(top[x], bottom[x], fraction), range);
     return;
   }
   for (; x < bytes; x += 2)
   {
-    uint8_t v = blend(top[x], bottom[x], fraction);
-    uint8_t u = blend(top[x + 1], bottom[x + 1], fraction);
+    uint8_t v = remap_sample(blend(top[x], bottom[x], fraction), range);
+    uint8_t u = remap_sample(blend(top[x + 1], bottom[x + 1], fraction), range);
     if (order == SplitPairs)
     {
       dest[x / 2] = v;
@@ -282,7 +329,7 @@ static void write_row(const uint8_t* top, const uint8_t* bottom,
 static void scale_bilinear(const uint8_t* src, int src_w, int src_h,
                            int src_stride, uint8_t* dest, uint8_t* dest_u,
                            int dst_w, int dst_h, int dst_stride,
-                           int channels, OutputOrder order)
+                           int channels, OutputOrder order, const SampleRange* range)
 {
   HorizontalPlan plan;
   uint8_t scratch[2][CR_BLIT_MAX_DST_W];
@@ -318,14 +365,14 @@ static void scale_bilinear(const uint8_t* src, int src_w, int src_h,
     const size_t offset = (size_t) y * dst_stride;
     write_row(scratch[first], scratch[second], dest + offset,
               dest_u ? dest_u + offset : NULL, dst_w * channels,
-              order, s.fraction);
+              order, s.fraction, range);
   }
 }
 
 static void blit_nv21(const uint8_t* src, int src_w, int src_h, uint8_t* dst_y,
                       uint8_t* dst_chroma, uint8_t* dst_u, int dst_w, int dst_h,
                       int dst_y_stride, int dst_uv_stride, OutputOrder order,
-                      unsigned zoom_q10)
+                      unsigned zoom_q10, int output_range)
 {
   if (!src || !dst_y || !dst_chroma || (order == SplitPairs && !dst_u) ||
       src_w > 8192 || src_h > 8192 || dst_w > CR_BLIT_MAX_DST_W || dst_h > 8192 ||
@@ -340,19 +387,26 @@ static void blit_nv21(const uint8_t* src, int src_w, int src_h, uint8_t* dst_y,
   const uint8_t* src_y = src + (size_t) crop.y * src_w + crop.x;
   const uint8_t* src_vu = src + (size_t) src_w * src_h +
                           (size_t) (crop.y / 2) * src_w + crop.x;
+  const SampleRange y_range = range_conversion(output_range, 0);
+  const SampleRange c_range = range_conversion(output_range, 1);
+  const SampleRange* luma = output_range < 0 ? NULL : &y_range;
+  const SampleRange* chroma = output_range < 0 ? NULL : &c_range;
 
   // With no scaling, copy the visible luma and preserve all row padding.
   if (crop.width == dst_w && crop.height == dst_h)
   {
-    if (src_w == dst_w && dst_y_stride == dst_w)
+    if (!luma && src_w == dst_w && dst_y_stride == dst_w)
       memcpy(dst_y, src_y, (size_t) dst_w * dst_h);
     else
     {
       for (int y = 0; y < dst_h; ++y)
-        memcpy(dst_y + (size_t) y * dst_y_stride,
-               src_y + (size_t) y * src_w, (size_t) dst_w);
+      {
+        const uint8_t* source_row = src_y + (size_t) y * src_w;
+        write_row(source_row, source_row, dst_y + (size_t) y * dst_y_stride,
+                  NULL, dst_w, CopyOrder, 0, luma);
+      }
     }
-    if (order == CopyOrder && src_w == dst_w && dst_uv_stride == dst_w)
+    if (!chroma && order == CopyOrder && src_w == dst_w && dst_uv_stride == dst_w)
     {
       memcpy(dst_chroma, src_vu, (size_t) dst_w * (dst_h / 2));
       return;
@@ -362,7 +416,7 @@ static void blit_nv21(const uint8_t* src, int src_w, int src_h, uint8_t* dst_y,
       const uint8_t* source_row = src_vu + (size_t) y * src_w;
       const size_t offset = (size_t) y * dst_uv_stride;
       write_row(source_row, source_row, dst_chroma + offset,
-                dst_u ? dst_u + offset : NULL, dst_w, order, 0);
+                dst_u ? dst_u + offset : NULL, dst_w, order, 0, chroma);
     }
     return;
   }
@@ -372,10 +426,10 @@ static void blit_nv21(const uint8_t* src, int src_w, int src_h, uint8_t* dst_y,
   // centre-cropped to the target aspect ratio. This avoids the old stretched
   // faces while still filling preview, recording and photo buffers fully.
   scale_bilinear(src_y, crop.width, crop.height, src_w,
-                  dst_y, NULL, dst_w, dst_h, dst_y_stride, 1, CopyOrder);
+                  dst_y, NULL, dst_w, dst_h, dst_y_stride, 1, CopyOrder, luma);
   scale_bilinear(src_vu, crop.width / 2, crop.height / 2, src_w,
                   dst_chroma, dst_u, dst_w / 2, dst_h / 2, dst_uv_stride,
-                  2, order);
+                  2, order, chroma);
 }
 
 void cr_nv21_blit(const uint8_t* src, int src_w, int src_h, uint8_t* dst_y,
@@ -392,7 +446,7 @@ void cr_nv21_blit_zoom(const uint8_t* src, int src_w, int src_h,
                        unsigned zoom_q10)
 {
   blit_nv21(src, src_w, src_h, dst_y, dst_vu, NULL, dst_w, dst_h,
-            dst_y_stride, dst_uv_stride, dst_uv_swapped ? SwapPairs : CopyOrder, zoom_q10);
+            dst_y_stride, dst_uv_stride, dst_uv_swapped ? SwapPairs : CopyOrder, zoom_q10, -1);
 }
 
 void cr_nv21_blit_planar(const uint8_t* src, int src_w, int src_h,
@@ -409,5 +463,17 @@ void cr_nv21_blit_planar_zoom(const uint8_t* src, int src_w, int src_h,
                               unsigned zoom_q10)
 {
   blit_nv21(src, src_w, src_h, dst_y, dst_v, dst_u, dst_w, dst_h,
-            dst_y_stride, dst_uv_stride, SplitPairs, zoom_q10);
+            dst_y_stride, dst_uv_stride, SplitPairs, zoom_q10, -1);
+}
+
+void cr_nv21_blit_range_zoom(const uint8_t* src, int src_w, int src_h,
+                             uint8_t* dst_y, uint8_t* dst_chroma, uint8_t* dst_u,
+                             int dst_w, int dst_h, int dst_y_stride, int dst_uv_stride,
+                             int dst_uv_swapped, unsigned zoom_q10, int output_full)
+{
+  OutputOrder order = dst_uv_swapped ? SwapPairs : CopyOrder;
+  if (dst_u)
+    order = SplitPairs;
+  blit_nv21(src, src_w, src_h, dst_y, dst_chroma, dst_u, dst_w, dst_h,
+            dst_y_stride, dst_uv_stride, order, zoom_q10, output_full != 0);
 }
