@@ -258,6 +258,23 @@ channel_has_header() {
     [ "$(read_u32_hex "$1" "$3")" = "00000001" ]
 }
 
+video_frame_size() {
+  # Read the video geometry and readiness from the same header snapshot.
+  # Offsets are shared with cr_feed_header (v3).
+  od -An -v -t u4 -N 52 "$DATA/feed" 2>/dev/null |
+    awk '{
+      for (i = 1; i <= NF; ++i) words[++n] = $i
+    }
+    END {
+      if (n != 13 || words[1] != 1145459267 || words[2] != 3 || words[13] != 1 ||
+          (words[11] == 0 && words[12] == 0)) exit 1
+      w = words[3]; h = words[4]
+      if (w < 16 || h < 16 || w > 3840 || h > 3840 || w % 2 || h % 2 ||
+          w * h > 8294400 || words[5] != w || words[6] != w * h * 3 / 2) exit 1
+      printf "%dx%d\n", w, h
+    }'
+}
+
 read_u32_hex() {
   read_path=$1
   read_offset=$2
@@ -1095,6 +1112,9 @@ print_status() {
   say "video_feeder_ready=$video_feed"
   say "audio_feeder_ready=$audio_feed"
   say "video_channel_ready=$video_channel"
+  if [ "$video_channel" = "1" ] && frame_size=$(video_frame_size); then
+    say "video_frame_size=$frame_size"
+  fi
   say "audio_channel_ready=$audio_channel"
   say "camera_hook_ready=$camera_hook_ready"
   say "camera_runtime=$camera_runtime"

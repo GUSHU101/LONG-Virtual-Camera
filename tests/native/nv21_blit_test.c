@@ -180,12 +180,38 @@ done:
   return error;
 }
 
+static int photo_luma_contract(void)
+{
+  enum { WIDTH = 16, HEIGHT = 8, SCALED_WIDTH = 24, SCALED_HEIGHT = 12 };
+  uint8_t source[WIDTH * HEIGHT * 3 / 2];
+  uint8_t output[SCALED_WIDTH * SCALED_HEIGHT * 3 / 2];
+  uint8_t baseline[sizeof(output)];
+  memset(source, 128, sizeof(source));
+  for (int y = 0; y < HEIGHT; ++y)
+    for (int x = 0; x < WIDTH; ++x)
+      source[y * WIDTH + x] = x % 4 < 2 ? 48 : 209;
+  const cr_nv21_crop_rect crop = {0, 0, WIDTH, HEIGHT};
+  const size_t luma = SCALED_WIDTH * SCALED_HEIGHT;
+  cr_nv21_blit(source, WIDTH, HEIGHT, baseline, baseline + luma,
+                SCALED_WIDTH, SCALED_HEIGHT, SCALED_WIDTH, SCALED_WIDTH, 0);
+  memcpy(output, baseline, sizeof(output));
+  cr_nv21_refine_photo_luma(source, WIDTH, crop, output, SCALED_WIDTH, SCALED_HEIGHT);
+  if (memcmp(output, baseline, luma) == 0 ||
+      memcmp(output + luma, baseline + luma, sizeof(output) - luma) != 0)
+    return 1;
+  for (size_t i = 0; i < luma; ++i)
+    if (output[i] < 48 || output[i] > 209)
+      return 1;
+  return 0;
+}
+
 int main(void)
 {
   const int crop = crop_contract();
   if (crop) return crop;
   const int basic = blit_contract();
   if (basic) return basic;
+  if (photo_luma_contract()) return 31;
   if (exact_scaling(40, 24, 110, 82, CR_NV21_ZOOM_ONE) ||
       exact_scaling(70, 110, 26, 32, CR_NV21_ZOOM_ONE) ||
       exact_scaling(384, 216, 192, 108, CR_NV21_ZOOM_ONE) ||

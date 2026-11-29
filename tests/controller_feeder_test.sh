@@ -79,7 +79,13 @@ dd if=/dev/zero of="$DATA/feed" bs=64 count=1 2>/dev/null
 printf 'CRFD' | dd of="$DATA/feed" bs=1 conv=notrunc 2>/dev/null
 printf '\001\000\000\000' | dd of="$DATA/feed" bs=1 seek=48 conv=notrunc 2>/dev/null
 channel_has_header "$DATA/feed" 44465243 48
+if video_frame_size; then exit 1; fi
+printf 'CRFD\003\000\000\000\200\007\000\000\070\004\000\000\200\007\000\000\000\166\057\000' |
+  dd of="$DATA/feed" bs=1 conv=notrunc 2>/dev/null
+printf '\001' | dd of="$DATA/feed" bs=1 seek=40 conv=notrunc 2>/dev/null
+[[ $(video_frame_size) == 1920x1080 ]]
 [[ $(print_status | awk -F= '$1=="video_channel_ready"{print $2}') == 0 ]]
+[[ $(print_status) != *video_frame_size=* ]]
 
 nohup() { :; }
 wait_feeder() { channel_has_header "$DATA/feed" 44465243 48; }

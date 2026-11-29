@@ -1070,14 +1070,28 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
       memcpy(pixels.get(), source.data, pixel_bytes);
     else
     {
-      // Use the same aspect-preserving crop as the live camera outputs.
-      cr_nv21_blit_zoom(source.data, src_w, src_h, pixels.get(), pixels.get() + target_pixels,
+      // A still upsample can preserve more luma contrast with a wider filter.
+      // Copy the input before that extra work so the feeder can keep publishing.
+      const bool refine = target_pixels <= CR_FEED_MAX_PIXELS &&
+                          crop.width <= target_w && crop.height <= target_h &&
+                          (crop.width < target_w || crop.height < target_h);
+      std::unique_ptr<uint8_t[]> snapshot(refine ? new (std::nothrow) uint8_t[source.slot_size] : nullptr);
+      if (snapshot)
+      {
+        memcpy(snapshot.get(), source.data, source.slot_size);
+        source.release_read();
+      }
+      const auto* input = snapshot ? snapshot.get() : source.data;
+      cr_nv21_blit_zoom(input, src_w, src_h, pixels.get(), pixels.get() + target_pixels,
                        target_w, target_h, target_w, target_w, 0, zoom);
+      if (snapshot)
+        cr_nv21_refine_photo_luma(input, src_w, crop, pixels.get(), target_w, target_h);
     }
     source.release_read();
     uint8_t* encoded = nullptr;
     const int result = cr_nv21_to_jpeg_color(pixels.get(), pixel_bytes, target_w, target_h,
-        encode_cap, 85, &encoded, &jpeg.size, (source.color_flags & CR_FEED_COLOR_BT709) != 0,
+        encode_cap, CR_CAMERA_JPEG_PHOTO_QUALITY, &encoded, &jpeg.size,
+        (source.color_flags & CR_FEED_COLOR_BT709) != 0,
         (source.color_flags & CR_FEED_COLOR_FULL_RANGE) != 0);
     if (result != 0)
     {

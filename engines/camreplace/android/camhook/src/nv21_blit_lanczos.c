@@ -2,7 +2,7 @@
 // Why:
 //   The default cr_nv21_blit() in nv21_blit.c is bilinear. On big up-scales
 //   (e.g. 1280x720 source into a 1920x1440 still-capture buffer) bilinear
-//   produces visibly soft edges, which makes the "fake" camera obvious.
+//   produces visibly soft edges in small text and thin lines.
 //   Lanczos2 gives crisper edges with a small ring (acceptable for camera
 //   content) at the cost of more CPU per pixel.
 // Implementation:
@@ -65,7 +65,7 @@ static double lanczos2(double x)
     return 1.0;
   if (x <= -CR_LANCZOS_RADIUS || x >= CR_LANCZOS_RADIUS)
     return 0.0;
-  const double pix = M_PI * x;
+  const double pix = 3.14159265358979323846 * x;
   return (CR_LANCZOS_RADIUS * sin(pix) * sin(pix / CR_LANCZOS_RADIUS)) / (pix * pix);
 }
 
@@ -106,12 +106,14 @@ static void lanczos_weights_q15(double frac, int32_t weights[CR_LANCZOS_TAPS])
 // per camera buffer (queueBufferToConsumer holds the stream lock).
 // Source layout: row stride == src_w (NV21 packs Y rows tightly).
 // Destination layout: row stride == dst_y_stride (gralloc-padded).
-static void scale_plane_lanczos(const uint8_t* src, int src_w, int src_h, int src_stride, uint8_t* dst, int dst_w, int dst_h, int dst_stride)
+static int scale_plane_lanczos(const uint8_t* src, int src_w, int src_h, int src_stride,
+                               uint8_t* dst, int dst_w, int dst_h, int dst_stride,
+                               int limit_ringing)
 {
   if (dst_w <= 0 || dst_w > CR_BLIT_MAX_DST_W)
-    return;
+    return 0;
   if (src_w < CR_LANCZOS_TAPS || src_h < CR_LANCZOS_TAPS)
-    return;
+    return 0;
 
   // Per-column horizontal taps + 4 source-x indices (clamped).
   int32_t* hw = (int32_t*) malloc((size_t) dst_w * CR_LANCZOS_TAPS * sizeof(int32_t));
@@ -122,7 +124,7 @@ static void scale_plane_lanczos(const uint8_t* src, int src_w, int src_h, int sr
   {
     free(hw);
     free(hx);
-    return;
+    return 0;
   }
 
   const double sx_step = (double) src_w / (double) dst_w;
@@ -156,7 +158,7 @@ static void scale_plane_lanczos(const uint8_t* src, int src_w, int src_h, int sr
         free(cached_hbuf[u]);
       free(hw);
       free(hx);
-      return;
+      return 0;
     }
   }
 
@@ -225,12 +227,24 @@ static void scale_plane_lanczos(const uint8_t* src, int src_w, int src_h, int sr
     }
 
     uint8_t* drow = dst + (size_t) y * dst_stride;
+    const uint8_t* top = src + (size_t) sy_taps[1] * src_stride;
+    const uint8_t* bottom = src + (size_t) sy_taps[2] * src_stride;
     for (int x = 0; x < dst_w; ++x)
     {
       // hb values are pixel * Q15. Multiply by Q15 vertical weight,
       // sum, shift back by 2 * Q15.
       int64_t acc = (int64_t) hb_for_tap[0][x] * vw[0] + (int64_t) hb_for_tap[1][x] * vw[1] + (int64_t) hb_for_tap[2][x] * vw[2] + (int64_t) hb_for_tap[3][x] * vw[3];
       int v = (int) ((acc + (1LL << (2 * CR_W_FRAC_BITS - 1))) >> (2 * CR_W_FRAC_BITS));
+      if (limit_ringing)
+      {
+        const int* taps = hx + x * CR_LANCZOS_TAPS;
+        const int a = top[taps[1]], b = top[taps[2]];
+        const int c = bottom[taps[1]], d = bottom[taps[2]];
+        const int top_min = a < b ? a : b, bottom_min = c < d ? c : d;
+        const int top_max = a > b ? a : b, bottom_max = c > d ? c : d;
+        v = clampi(v, top_min < bottom_min ? top_min : bottom_min,
+                    top_max > bottom_max ? top_max : bottom_max);
+      }
       drow[x] = saturate_u8(v);
     }
   }
@@ -239,6 +253,7 @@ static void scale_plane_lanczos(const uint8_t* src, int src_w, int src_h, int sr
     free(cached_hbuf[t]);
   free(hw);
   free(hx);
+  return 1;
 }
 
 // ---- VU plane --------------------------------------------------------------
@@ -247,15 +262,15 @@ static void scale_plane_lanczos(const uint8_t* src, int src_w, int src_h, int sr
 // over a 2D domain we de-interleave V and U into two stack scratch
 // planes, scale each independently, then re-interleave on write.
 // `dst_swap` selects destination order — see nv21_blit.h.
-static void scale_vu_lanczos(const uint8_t* src, int src_w_pairs, int src_h,
+static int scale_vu_lanczos(const uint8_t* src, int src_w_pairs, int src_h,
                              int src_stride_bytes, uint8_t* dst,
                              int dst_w_pairs, int dst_h,
                              int dst_stride_bytes, int dst_swap)
 {
   if (dst_w_pairs <= 0 || dst_w_pairs > CR_BLIT_MAX_DST_W)
-    return;
+    return 0;
   if (src_w_pairs < CR_LANCZOS_TAPS || src_h < CR_LANCZOS_TAPS)
-    return;
+    return 0;
 
   const size_t src_plane_bytes = (size_t) src_w_pairs * src_h;
   const size_t dst_plane_bytes = (size_t) dst_w_pairs * dst_h;
@@ -269,7 +284,7 @@ static void scale_vu_lanczos(const uint8_t* src, int src_w_pairs, int src_h,
     free(sU);
     free(dV);
     free(dU);
-    return;
+    return 0;
   }
 
   // De-interleave source: NV21 = (V,U) pairs.
@@ -287,13 +302,14 @@ static void scale_vu_lanczos(const uint8_t* src, int src_w_pairs, int src_h,
 
   // Lanczos each plane independently. Stride == src_w_pairs (no
   // padding in our scratch buffer).
-  scale_plane_lanczos(sV, src_w_pairs, src_h, src_w_pairs, dV, dst_w_pairs, dst_h, dst_w_pairs);
-  scale_plane_lanczos(sU, src_w_pairs, src_h, src_w_pairs, dU, dst_w_pairs, dst_h, dst_w_pairs);
+  const int scaled =
+      scale_plane_lanczos(sV, src_w_pairs, src_h, src_w_pairs, dV, dst_w_pairs, dst_h, dst_w_pairs, 0) &&
+      scale_plane_lanczos(sU, src_w_pairs, src_h, src_w_pairs, dU, dst_w_pairs, dst_h, dst_w_pairs, 0);
 
   // Re-interleave into destination, honouring dst_swap.
   const int off_v = dst_swap ? 1 : 0;
   const int off_u = dst_swap ? 0 : 1;
-  for (int y = 0; y < dst_h; ++y)
+  for (int y = 0; scaled && y < dst_h; ++y)
   {
     uint8_t* drow = dst + (size_t) y * dst_stride_bytes;
     const uint8_t* vrow = dV + (size_t) y * dst_w_pairs;
@@ -309,6 +325,7 @@ static void scale_vu_lanczos(const uint8_t* src, int src_w_pairs, int src_h,
   free(sU);
   free(dV);
   free(dU);
+  return scaled;
 }
 
 void cr_nv21_blit_lanczos(const uint8_t* src, int src_w, int src_h, uint8_t* dst_y, uint8_t* dst_vu, int dst_w, int dst_h, int dst_y_stride, int dst_uv_stride, int dst_uv_swapped)
@@ -367,12 +384,24 @@ void cr_nv21_blit_lanczos_zoom(const uint8_t* src, int src_w, int src_h,
   }
 
   const uint8_t* src_y = src + (size_t) crop.y * src_w + crop.x;
-  scale_plane_lanczos(src_y, crop.width, crop.height, src_w,
-                      dst_y, dst_w, dst_h, dst_y_stride);
-
   const uint8_t* src_vu = src + (size_t) src_w * src_h +
                           (size_t) (crop.y / 2) * src_w + crop.x;
-  scale_vu_lanczos(src_vu, crop.width / 2, crop.height / 2, src_w,
+  if (!scale_plane_lanczos(src_y, crop.width, crop.height, src_w,
+                           dst_y, dst_w, dst_h, dst_y_stride, 0) ||
+      !scale_vu_lanczos(src_vu, crop.width / 2, crop.height / 2, src_w,
                    dst_vu, dst_w / 2, dst_h / 2, dst_uv_stride,
-                   dst_uv_swapped);
+                   dst_uv_swapped))
+    cr_nv21_blit_zoom(src, src_w, src_h, dst_y, dst_vu, dst_w, dst_h,
+                     dst_y_stride, dst_uv_stride, dst_uv_swapped, zoom_q10);
+}
+
+void cr_nv21_refine_photo_luma(const uint8_t* src_y, int src_stride, cr_nv21_crop_rect crop,
+                               uint8_t* dst_y, int dst_w, int dst_h)
+{
+  if (!src_y || !dst_y || dst_w <= 0 || dst_h <= 0 ||
+      crop.width > dst_w || crop.height > dst_h ||
+      (crop.width == dst_w && crop.height == dst_h))
+    return;
+  scale_plane_lanczos(src_y + (size_t) crop.y * src_stride + crop.x,
+                      crop.width, crop.height, src_stride, dst_y, dst_w, dst_h, dst_w, 1);
 }

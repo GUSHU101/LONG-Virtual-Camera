@@ -154,10 +154,15 @@ int cr_nv21_to_jpeg_color(const uint8_t* nv21, size_t src_size, int sw, int sh,
   nv21_to_rgb24(nv21, sw, sh, rgb, bt709, full_range);
 
   int result = encode_rgb_jpeg(rgb, sw, sh, dst_cap, quality, out, out_written);
-  // A single bounded retry keeps the dimensions and reuses the RGB conversion.
-  // Limit the retry to small quality reductions and leave other failures alone.
+  // Keep the existing 85 and 80 quality floor for tight camera allocations.
+  // Reuse the converted pixels and retry only after a capacity failure.
   if (result == JPEG_CAPACITY_EXCEEDED && quality >= 85)
-    result = encode_rgb_jpeg(rgb, sw, sh, dst_cap, quality - 5, out, out_written);
+  {
+    const int retry_quality = quality >= 90 ? 85 : quality - 5;
+    result = encode_rgb_jpeg(rgb, sw, sh, dst_cap, retry_quality, out, out_written);
+    if (result == JPEG_CAPACITY_EXCEEDED && retry_quality == 85)
+      result = encode_rgb_jpeg(rgb, sw, sh, dst_cap, 80, out, out_written);
+  }
   free(rgb);
   return result == JPEG_CAPACITY_EXCEEDED ? -3 : result;
 }

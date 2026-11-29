@@ -91,6 +91,13 @@ extern "C"
                                 int dst_y_stride, int dst_uv_stride, int dst_uv_swapped,
                                 unsigned zoom_q10);
 
+  // Refine already-scaled still-photo luma with a bounded Lanczos upsample.
+  // If the source is not enlarged, or scratch allocation fails, keep the
+  // existing destination pixels.
+  void cr_nv21_refine_photo_luma(const uint8_t* src_y, int src_stride,
+                                 cr_nv21_crop_rect crop, uint8_t* dst_y,
+                                 int dst_w, int dst_h);
+
 #ifdef __cplusplus
 }
 #endif

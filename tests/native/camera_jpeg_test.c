@@ -83,6 +83,21 @@ static void verify_jpeg_capacity(const uint8_t* nv21, size_t src_size, int width
   assert(size == nominal_size && memcmp(encoded, nominal, size) == 0);
   free(encoded);
 
+  assert(cr_nv21_to_jpeg(nv21, src_size, width, height, 65536,
+                        CR_CAMERA_JPEG_PHOTO_QUALITY, &encoded, &size) == 0);
+  assert(size > nominal_size);
+  free(encoded);
+
+  assert(cr_nv21_to_jpeg(nv21, src_size, width, height, nominal_size,
+                        CR_CAMERA_JPEG_PHOTO_QUALITY, &encoded, &size) == 0);
+  assert(size == nominal_size && memcmp(encoded, nominal, size) == 0);
+  free(encoded);
+
+  assert(cr_nv21_to_jpeg(nv21, src_size, width, height, reference_size,
+                        CR_CAMERA_JPEG_PHOTO_QUALITY, &encoded, &size) == 0);
+  assert(size == reference_size && memcmp(encoded, reference, size) == 0);
+  free(encoded);
+
   assert(cr_nv21_to_jpeg(nv21, src_size, width, height, reference_size, 85, &encoded, &size) == 0);
   assert(size == reference_size && memcmp(encoded, reference, size) == 0);
   int decoded_width = 0, decoded_height = 0, components = 0;
@@ -93,6 +108,9 @@ static void verify_jpeg_capacity(const uint8_t* nv21, size_t src_size, int width
   free(reference);
 
   assert(cr_nv21_to_jpeg(nv21, src_size, width, height, reference_size - 1, 85, &encoded, &size) == -3);
+  assert(encoded == NULL && size == 0);
+  assert(cr_nv21_to_jpeg(nv21, src_size, width, height, reference_size - 1,
+                        CR_CAMERA_JPEG_PHOTO_QUALITY, &encoded, &size) == -3);
   assert(encoded == NULL && size == 0);
 }
 

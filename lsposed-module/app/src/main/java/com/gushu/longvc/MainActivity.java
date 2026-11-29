@@ -893,10 +893,12 @@ public final class MainActivity extends Activity
         renderControls();
     }
 
-    private static String buildSummary(RuntimeState state) {
+    private String buildSummary(RuntimeState state) {
         if (!state.root) return "Root 无法确认，运行状态未知。\n" + state.raw;
         if (!state.controllerVerified) return "当前 APK 的控制器未校验，运行状态未知。";
         return "输入源：" + sourceLabel(state)
+                + (state.videoFrameSize.isEmpty() ? "" : "\n" + getString(
+                    R.string.video_decoded_size, state.videoFrameSize.replace("x", " × ")))
                 + "\n全局相机：" + cameraState(state, state.cameraEnabled)
                 + "\n照片替换：" + photoState(state)
                 + "\n虚拟麦克风：" + microphoneState(state)

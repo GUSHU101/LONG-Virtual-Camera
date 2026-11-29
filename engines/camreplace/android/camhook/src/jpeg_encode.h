@@ -2,8 +2,9 @@
 
 // NV21 → JPEG encoder for photo-mode BLOB substitution. Backed by
 // stb_image_write (single-header public-domain). Encodes RGB-encoded
-// JPEG at the requested quality. At quality 85 or above, a capacity
-// overflow permits one retry five points lower at the same dimensions.
+// JPEG at the requested quality. A high-detail photo may fall back to
+// quality 85, then 80 if the Camera3 buffer cannot hold the first encode.
+// All attempts retain the requested pixel dimensions.
 // Returns 0 on success, negative error code on failure:
 //   -1: invalid arguments or insufficient source data
 //   -2: allocation failed
@@ -21,7 +22,8 @@ extern "C"
   enum
   {
     CR_CAMERA_JPEG_TRAILER_BYTES = 8,
-    CR_CAMERA_JPEG_ORIENTATION_BYTES = 36
+    CR_CAMERA_JPEG_ORIENTATION_BYTES = 36,
+    CR_CAMERA_JPEG_PHOTO_QUALITY = 94
   };
 
   int cr_nv21_to_jpeg(const uint8_t* nv21, size_t src_size, int src_w, int src_h,
