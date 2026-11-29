@@ -315,21 +315,30 @@ signal_core() {
 }
 
 competing_proxy() {
+    conflict_kind=unknown
     tunnels=$(network ip tuntap show 2>/dev/null) || return 2
     if printf '%s\n' "$tunnels" | awk -F ':' -v own="$IFACE" 'NF && $1 != own { foreign=1 } END { exit !foreign }'; then
+        conflict_kind=tun
         return 1
     fi
     for dump in iptables-save ip6tables-save; do
         command -v "$dump" >/dev/null || return 2
         rules=$(network "$dump" 2>/dev/null) || return 2
-        if printf '%s\n' "$rules" | grep -Eq ' -j (TPROXY|REDIRECT)( |$)'; then return 1; fi
+        if printf '%s\n' "$rules" | grep -Eq ' -j (TPROXY|REDIRECT)( |$)'; then
+            conflict_kind=redirect
+            return 1
+        fi
     done
     if command -v nft >/dev/null; then
         rules=$(network nft list ruleset 2>/dev/null) || return 2
-        if printf '%s\n' "$rules" | grep -Eq '[[:space:]](tproxy|redirect)([[:space:];]|$)'; then return 1; fi
+        if printf '%s\n' "$rules" | grep -Eq '[[:space:]](tproxy|redirect)([[:space:];]|$)'; then
+            conflict_kind=redirect
+            return 1
+        fi
     elif [ -d /sys/module/nf_tables ]; then
         return 2
     fi
+    conflict_kind=none
     return 0
 }
 
@@ -622,7 +631,15 @@ case "$action" in
             read_network_snapshot || fail route_unavailable
             recovery=$(cat last_recovery 2>/dev/null || true)
             case "$recovery" in recovery_retrying|recovery_unverified|crash_recovered) echo "proxy=$recovery"; exit 0 ;; esac
-            if has_routes || current_session; then echo proxy=residue; else echo proxy=stopped; fi
+            if has_routes || current_session; then
+                echo proxy=residue
+            else
+                if [ "${2:-}" = blockers ]; then
+                    competing_proxy || true
+                    printf 'proxy_blocker=%s\n' "$conflict_kind"
+                fi
+                echo proxy=stopped
+            fi
         fi
         ;;
     start)
@@ -633,7 +650,7 @@ case "$action" in
         read_network_snapshot || fail route_unavailable
         cancelled && fail cancelled
         has_routes && fail route_busy
-        if competing_proxy; then :; elif [ "$?" -eq 1 ]; then fail competing_proxy; else fail conflict_unknown; fi
+        if competing_proxy; then :; elif [ "$?" -eq 1 ]; then fail "competing_$conflict_kind"; else fail conflict_unknown; fi
         cancelled && fail cancelled
         IFS= read -r url || fail invalid_configuration
         probe=$(mktemp probe.XXXXXX) || fail io

@@ -66,7 +66,10 @@ case "$*" in
         awk -v line="$priority: $*" '{ raw=$0; gsub(/ \[detached\]| \[unresolved\]/, ""); if ($0!=line) print raw }' "$source" > "$source.tmp"
         mv "$source.tmp" "$source"
         ;;
-    'tuntap show') [ "${NETWORK:-}" != unreadable_firewall ] || exit 13 ;;
+    'tuntap show')
+        [ "${NETWORK:-}" != unreadable_firewall ] || exit 13
+        if [ "${NETWORK:-}" = foreign_tun ]; then echo 'vpn-test: tun'; fi
+        ;;
     *) exit 2 ;;
 esac
 SH
@@ -91,7 +94,12 @@ control() { bash "$root/control.sh" "$@"; }
 [[ $(NETWORK=transient control status) == proxy=stopped ]]
 [[ $(NETWORK=unreadable_firewall control start </dev/null || true) == proxy=conflict_unknown ]]
 [[ $(NETWORK=unreadable_tables control start </dev/null || true) == proxy=conflict_unknown ]]
-[[ $(NETWORK=redirect control start </dev/null || true) == proxy=competing_proxy ]]
+[[ $(NETWORK=redirect control start </dev/null || true) == proxy=competing_redirect ]]
+[[ $(NETWORK=foreign_tun control start </dev/null || true) == proxy=competing_tun ]]
+[[ $(NETWORK=redirect control status blockers) == $'proxy_blocker=redirect\nproxy=stopped' ]]
+[[ $(NETWORK=foreign_tun control status blockers) == $'proxy_blocker=tun\nproxy=stopped' ]]
+[[ $(NETWORK=unreadable_tables control status blockers) == $'proxy_blocker=unknown\nproxy=stopped' ]]
+[[ $(control status blockers) == $'proxy_blocker=none\nproxy=stopped' ]]
 for state in rule route link; do
     [[ $(NETWORK=$state control status) == proxy=residue ]]
     [[ $(NETWORK=$state control stop || true) == proxy=recovery_unverified ]]

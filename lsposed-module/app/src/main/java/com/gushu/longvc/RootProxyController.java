@@ -22,7 +22,13 @@ final class RootProxyController {
     record SpeedSample(long firstByteMillis, long downloadMillis) {
         double megabitsPerSecond() { return 8_000_000 * 8.0 / (downloadMillis * 1000); }
     }
-    record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
+    enum StartupBlocker { NONE, TUN, REDIRECT, UNKNOWN }
+
+    record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location,
+                       StartupBlocker startupBlocker) {
+        Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
+            this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN);
+        }
         Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null, null); }
     }
     static final ExecutorService RECOVERY_WORKER = Executors.newSingleThreadExecutor();
@@ -96,14 +102,21 @@ final class RootProxyController {
     }
 
     Observation status() throws Exception {
-        RootShell.Result result = inspectResult("status", null);
+        RootShell.Result result = inspectResult("status blockers", null);
         long healthSeconds = 0;
         for (String line : result.output.split("\\R")) {
             if (line.matches("proxy_health_at=[0-9]{1,12}")) {
                 healthSeconds = Long.parseLong(line.substring("proxy_health_at=".length()));
             }
         }
-        return new Observation(resultCode(result), healthSeconds, result.hasLine("proxy_policy=partial"));
+        String code = resultCode(result);
+        StartupBlocker blocker = StartupBlocker.UNKNOWN;
+        if ("stopped".equals(code) && result.ok()) {
+            if (result.hasLine("proxy_blocker=tun")) blocker = StartupBlocker.TUN;
+            else if (result.hasLine("proxy_blocker=redirect")) blocker = StartupBlocker.REDIRECT;
+            else if (result.hasLine("proxy_blocker=none")) blocker = StartupBlocker.NONE;
+        }
+        return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker);
     }
 
     String test(ProxyProfile profile, String url, long generation) throws Exception {

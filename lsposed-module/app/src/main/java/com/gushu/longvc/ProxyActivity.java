@@ -64,6 +64,7 @@ public final class ProxyActivity extends Activity {
     private LinearLayout fields;
     private LinearLayout diagnostics;
     private TextView routeStatus;
+    private TextView startupBlockerStatus;
     private TextView controlResult;
     private TextView speedResult;
     private TextView locationStatus;
@@ -108,6 +109,7 @@ public final class ProxyActivity extends Activity {
     private boolean recoveryRequired;
     private boolean readingStatus;
     private boolean refreshRequested;
+    private boolean lastStartBlocked;
     private boolean importingEndpoint;
     private int operationId;
     private int routeRevision;
@@ -274,8 +276,12 @@ public final class ProxyActivity extends Activity {
         actions.addView(speed, speedParams);
         controls.addView(actions);
         routeStatus = result(controls);
+        routeStatus.setId(R.id.proxy_route_status);
         routeStatus.setText(R.string.proxy_idle);
         routeStatus.setVisibility(View.VISIBLE);
+        startupBlockerStatus = result(controls);
+        startupBlockerStatus.setId(R.id.proxy_startup_blocker);
+        startupBlockerStatus.setTextColor(getColor(R.color.warning));
         controlResult = result(controls);
         speedResult = result(controls);
         recover = button(R.string.proxy_stop, R.style.DangerButton, this::stopProxy);
@@ -633,6 +639,7 @@ public final class ProxyActivity extends Activity {
         int revision = routeRevision;
         STATUS_WORKER.execute(() -> {
             RootProxyController.Observation observation = observe(controller::status);
+            int blockerMessage = startupBlockerMessage(observation.startupBlocker());
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 readingStatus = false;
@@ -641,15 +648,38 @@ public final class ProxyActivity extends Activity {
                 if (revision == routeRevision && !starting && !stopping) {
                     updateProxyState(observation.code());
                     showResult(routeStatus, observation, 0);
+                    showStartupBlocker(observation, blockerMessage);
                     setButtons(!busy);
                 }
                 if (refreshRequested) checkStatus();
-                else if (proxyRunning || recoveryRequired) {
+                else if (proxyRunning || recoveryRequired || blockerMessage != 0 || lastStartBlocked) {
                     main.removeCallbacks(refreshNetwork);
                     main.postDelayed(refreshNetwork, 8000);
                 }
             });
         });
+    }
+
+    private static int startupBlockerMessage(RootProxyController.StartupBlocker blocker) {
+        return switch (blocker) {
+            case TUN -> R.string.proxy_blocker_tun;
+            case REDIRECT -> R.string.proxy_blocker_redirect;
+            default -> 0;
+        };
+    }
+
+    private void showStartupBlocker(RootProxyController.Observation observation, int message) {
+        if (message == 0) startupBlockerStatus.setVisibility(View.GONE);
+        else {
+            String label = getString(message);
+            if (!label.contentEquals(startupBlockerStatus.getText())) startupBlockerStatus.setText(label);
+            startupBlockerStatus.setVisibility(View.VISIBLE);
+        }
+        if (lastStartBlocked && "stopped".equals(observation.code())
+                && observation.startupBlocker() != RootProxyController.StartupBlocker.UNKNOWN) {
+            lastStartBlocked = false;
+            controlResult.setVisibility(View.GONE);
+        }
     }
 
     private String testAddress() {
@@ -838,6 +868,7 @@ public final class ProxyActivity extends Activity {
                 stopping = false;
                 if (target == controlResult) {
                     starting = false;
+                    lastStartBlocked = status.startsWith("competing_");
                     updateProxyState(status);
                     checkStatus();
                 }
@@ -946,6 +977,8 @@ public final class ProxyActivity extends Activity {
             case "busy" -> R.string.proxy_busy;
             case "residue", "route_busy" -> R.string.proxy_residue;
             case "competing_proxy" -> R.string.proxy_competing;
+            case "competing_tun" -> R.string.proxy_start_blocked_tun;
+            case "competing_redirect" -> R.string.proxy_start_blocked_redirect;
             case "conflict_unknown" -> R.string.proxy_conflict_unknown;
             case "cancelled" -> R.string.proxy_cancelled;
             case "start_recovered" -> R.string.proxy_start_recovered;
