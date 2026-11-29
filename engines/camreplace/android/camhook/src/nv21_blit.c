@@ -116,7 +116,8 @@ static SampleRange range_conversion(int output_full, int chroma)
   const int input_center = chroma ? 128 : (output_full ? 16 : 0);
   const int output_center = chroma ? 128 : (output_full ? 0 : 16);
   return (SampleRange) {(int16_t) scale, output_center * RangeUnit - input_center * scale,
-                        output_full ? 0 : 16, output_full ? 255 : (chroma ? 240 : 235)};
+                        (uint8_t) (output_full ? 0 : 16),
+                        (uint8_t) (output_full ? 255 : (chroma ? 240 : 235))};
 }
 
 static inline uint8_t remap_sample(uint8_t value, const SampleRange* range)
