@@ -120,6 +120,15 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "tools")) {
+        const char *location = getenv("LOCATION_CASE");
+        if (location && !strcmp(argv[argc - 1], "https://get.geojs.io/v1/ip/geo.json")) {
+            if (!strcmp(location, "oversized")) {
+                for (int i = 0; i < 5000; i++) putchar('x');
+            } else if (!strcmp(location, "valid")) {
+                puts("{\"latitude\":\"37.4056\",\"longitude\":\"-122.0775\"}");
+            }
+            return 0;
+        }
         const char *sample = getenv("SPEED_CASE");
         if (sample && !strcmp(argv[argc - 1], "https://speed.cloudflare.com/__down?bytes=8000000")) {
             if (!strcmp(sample, "stall")) {
@@ -155,6 +164,11 @@ int main(int argc, char **argv) {
 }
 C
 cc "$root/fixture.c" -o "$root/sing-box"
+location=$(printf '{}' | LOCATION_CASE=valid control location)
+expected=$(printf '%s\n' '{"latitude":"37.4056","longitude":"-122.0775"}' | base64 -w0)
+[[ $location == "proxy_location=$expected"$'\n'proxy=located ]]
+[[ $(printf '{}' | LOCATION_CASE=oversized control location || true) == proxy=location_invalid ]]
+[[ $(printf '{}' | LOCATION_CASE=empty control location || true) == proxy=location_invalid ]]
 speed_result=$(printf '{}' | SPEED_CASE=full control download)
 [[ $speed_result =~ ^proxy_speed=[0-9]+:[1-9][0-9]*$'\n'proxy=downloaded$ ]]
 [[ $(printf '{}' | SPEED_CASE=short control download || true) == proxy=download_invalid ]]

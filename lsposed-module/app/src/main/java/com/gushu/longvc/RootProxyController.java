@@ -2,6 +2,8 @@ package com.gushu.longvc;
 
 import android.content.Context;
 
+import org.json.JSONException;
+
 import java.io.ByteArrayInputStream;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -20,8 +22,8 @@ final class RootProxyController {
     record SpeedSample(long firstByteMillis, long downloadMillis) {
         double megabitsPerSecond() { return 8_000_000 * 8.0 / (downloadMillis * 1000); }
     }
-    record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed) {
-        Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null); }
+    record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
+        Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null, null); }
     }
     static final ExecutorService RECOVERY_WORKER = Executors.newSingleThreadExecutor();
     private static final ExecutorService DOWNLOAD_CANCELLER = Executors.newSingleThreadExecutor();
@@ -164,10 +166,34 @@ final class RootProxyController {
         for (String line : result.output.split("\\R")) {
             if (line.matches("proxy_speed=[0-9]{1,5}:[1-9][0-9]{0,4}")) {
                 String[] times = line.substring("proxy_speed=".length()).split(":");
-                return new Observation(status, 0, false, new SpeedSample(Long.parseLong(times[0]), Long.parseLong(times[1])));
+                return new Observation(status, 0, false, new SpeedSample(Long.parseLong(times[0]), Long.parseLong(times[1])), null);
             }
         }
         return new Observation("download_invalid", 0, false);
+    }
+
+    Observation locate(ProxyProfile profile, long generation) throws Exception {
+        if (stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
+        String controller = install();
+        String fence = readFence();
+        if (fence == null) return new Observation("unknown", 0, false);
+        return tryGatewayDns(profile, true, generation, resolver -> {
+            byte[] config = profile.config(false, resolver).toString().getBytes(StandardCharsets.UTF_8);
+            RootShell.Result result = invokeResult(controller, "location " + fence, config);
+            String status = resultCode(result);
+            if (!"located".equals(status)) return new Observation(status, 0, false);
+            for (String line : result.output.split("\\R")) {
+                if (line.startsWith("proxy_location=")) {
+                    try {
+                        ProxyLocation location = ProxyLocation.parse(line.substring("proxy_location=".length()));
+                        return new Observation(status, 0, false, null, location);
+                    } catch (IllegalArgumentException | JSONException ignored) {
+                        break;
+                    }
+                }
+            }
+            return new Observation("location_invalid", 0, false);
+        });
     }
 
     private Observation tryGatewayDns(ProxyProfile profile, boolean probe, long generation, DnsAttempt attempt) throws Exception {
@@ -177,7 +203,7 @@ final class RootProxyController {
             ProxyDns resolver = resolvers[i];
             Observation result = attempt.run(resolver);
             if (i == resolvers.length - 1 || !resolver.retryable(result.code())) {
-                return new Observation(resolver.identifySuccess(result.code()), 0, false, result.speed());
+                return new Observation(resolver.identifySuccess(result.code()), 0, false, result.speed(), result.location());
             }
         }
         return new Observation("unknown", 0, false);

@@ -161,6 +161,16 @@
     <string name="proxy_diagnostics_open">网络诊断 · 展开</string>
     <string name="proxy_diagnostics_close">网络诊断 · 收起</string>
     <string name="proxy_speed">测速</string>
+    <string name="proxy_location_heading">代理出口位置</string>
+    <string name="proxy_location_lookup">查询位置</string>
+    <string name="proxy_location_idle">通过 GeoJS 估算出口 IP 的位置</string>
+    <string name="proxy_location_loading">正在查询代理出口位置…</string>
+    <string name="proxy_location_ready">代理出口的近似位置</string>
+    <string name="proxy_location_accuracy">估算半径约 %1$d 公里</string>
+    <string name="proxy_location_value">纬度, 经度 %1$s</string>
+    <string name="proxy_location_copy">复制经纬度</string>
+    <string name="proxy_location_copied">已复制经纬度</string>
+    <string name="proxy_location_invalid">位置服务暂未返回可用坐标。</string>
     <string name="proxy_speed_cancel">取消测速</string>
     <string name="proxy_speed_cancelling">正在结束本次测速…</string>
     <string name="proxy_speed_running">正在通过该上游下载 8 MB…</string>

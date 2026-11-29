@@ -407,6 +407,20 @@ download_probe() {
     fi
 }
 
+location_probe() {
+    if (
+        set -o pipefail
+        timeout -k 0.2 8 "$BIN" tools fetch -c "$probe" -o upstream -- 'https://get.geojs.io/v1/ip/geo.json' \
+            2> "$probe.error" | head -c 4097 > "$probe.body"
+    ); then result=0; else result=$?; fi
+    bytes=$(wc -c < "$probe.body")
+    if [ "$bytes" -gt 4096 ] || { [ "$result" -eq 0 ] && [ "$bytes" -eq 0 ]; }; then
+        reason=location_invalid
+        return 1
+    fi
+    [ "$result" -eq 0 ] || fetch_error "$result" "$(cat "$probe.error")"
+}
+
 fence() {
     if [ -f "$FENCE" ]; then cat "$FENCE"; else echo initial; fi
 }
@@ -538,7 +552,7 @@ if [ "$action" = watch ]; then
     exit 0
 fi
 
-if [ "$action" != status ]; then
+if [ "$action" != status ] && [ "$action" != location ]; then
     exec 9>session.lock
     # Explicit duplication lets Android mksh pass the lock descriptor to Toybox.
     if [ "$action" = stop ]; then
@@ -658,12 +672,12 @@ case "$action" in
         rm -f -- last_recovery
         echo proxy=stopped
         ;;
-    test|verify|download)
-        if [ "$action" != download ]; then
+    test|verify|download|location)
+        if [ "$action" = test ] || [ "$action" = verify ]; then
             IFS= read -r url && valid_url "$url" || fail invalid_configuration
         fi
         probe=$(mktemp probe.XXXXXX) || fail io
-        trap 'rm -f -- "$probe" "$probe.result" "$probe.bytes" "$probe.error" "$probe.first" "$probe.end" "$probe.ms"' EXIT
+        trap 'rm -f -- "$probe" "$probe.result" "$probe.bytes" "$probe.error" "$probe.first" "$probe.end" "$probe.ms" "$probe.body"' EXIT
         operation_fence=${2:-$(fence)}
         cancelled && fail cancelled
         if [ "$action" = verify ]; then
@@ -687,6 +701,13 @@ case "$action" in
             download_cancelled && fail cancelled
             printf 'proxy_speed=%s\n' "$(cat "$probe.ms")"
             echo proxy=downloaded
+        elif [ "$action" = location ]; then
+            cat > "$probe"
+            location_probe || fail "$reason"
+            cancelled && fail cancelled
+            encoded=$(base64 "$probe.body" | tr -d '\r\n')
+            [ -n "$encoded" ] || fail location_invalid
+            printf 'proxy_location=%s\nproxy=located\n' "$encoded"
         else
             cat > "$probe"
             probe_with_cancellation fetch "$probe" upstream "$url" || fail "$reason"

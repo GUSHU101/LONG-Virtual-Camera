@@ -6,6 +6,7 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -17,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
@@ -37,6 +39,7 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.IOException;
 import java.net.Proxy;
@@ -54,6 +57,7 @@ import javax.net.ssl.SSLException;
 public final class ProxyActivity extends Activity {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static final ExecutorService STATUS_WORKER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService LOCATION_WORKER = Executors.newSingleThreadExecutor();
     private RootProxyController controller;
     private ProxyProfileStore profileStore;
     private LinearLayout fields;
@@ -61,6 +65,8 @@ public final class ProxyActivity extends Activity {
     private TextView routeStatus;
     private TextView controlResult;
     private TextView speedResult;
+    private TextView locationStatus;
+    private TextView locationCoordinates;
     private TextView profileResult;
     private TextView diagnosticResult;
     private Spinner protocols;
@@ -77,6 +83,8 @@ public final class ProxyActivity extends Activity {
     private TextView sniLabel;
     private Switch proxySwitch;
     private Button speed;
+    private Button lookupLocation;
+    private Button copyLocation;
     private Button recover;
     private Button diagnosticToggle;
     private Button refresh;
@@ -87,6 +95,8 @@ public final class ProxyActivity extends Activity {
     private Button forget;
     private TextView activeResult;
     private RootProxyController.DownloadRequest speedRequest;
+    private ProxyLocation exitLocation;
+    private boolean locating;
     private boolean hasSavedProfile;
     private boolean restoringProfile;
     private boolean busy;
@@ -99,6 +109,7 @@ public final class ProxyActivity extends Activity {
     private boolean importingEndpoint;
     private int operationId;
     private int routeRevision;
+    private int upstreamRevision;
     private ConnectivityManager connectivity;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refreshNetwork = this::checkStatus;
@@ -161,6 +172,7 @@ public final class ProxyActivity extends Activity {
         content.setPadding(gutter, 0, gutter, dp(16));
         content.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         page.addView(content);
+        buildLocation(content);
         buildProfile(content);
         buildDiagnostics(content);
         observeUpstreamEdits();
@@ -176,6 +188,31 @@ public final class ProxyActivity extends Activity {
             layout.requestApplyInsets();
         }
         restoreProfile();
+    }
+
+    private void buildLocation(LinearLayout content) {
+        LinearLayout panel = card(content, 4);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text(R.string.proxy_location_heading, R.style.SectionTitle);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) title.setAccessibilityHeading(true);
+        header.addView(title, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+        lookupLocation = button(R.string.proxy_location_lookup, R.style.SecondaryButton, this::lookupExitLocation);
+        lookupLocation.setId(R.id.proxy_location_lookup);
+        header.addView(lookupLocation, new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
+        panel.addView(header);
+        locationStatus = result(panel);
+        locationStatus.setId(R.id.proxy_location_status);
+        locationStatus.setText(R.string.proxy_location_idle);
+        locationStatus.setVisibility(View.VISIBLE);
+        locationCoordinates = result(panel);
+        locationCoordinates.setId(R.id.proxy_location_coordinates);
+        locationCoordinates.setTextAppearance(R.style.StatusField);
+        locationCoordinates.setTextDirection(View.TEXT_DIRECTION_LTR);
+        copyLocation = button(R.string.proxy_location_copy, R.style.SettingsLink, this::copyExitLocation);
+        copyLocation.setId(R.id.proxy_location_copy);
+        copyLocation.setVisibility(View.GONE);
+        panel.addView(copyLocation);
     }
 
     private void buildControls(LinearLayout layout) {
@@ -439,6 +476,62 @@ public final class ProxyActivity extends Activity {
         setButtons(!busy);
     }
 
+    private void lookupExitLocation() {
+        if (locating || restoringProfile || stopping) return;
+        ProxyProfile profile = profile(locationStatus);
+        if (profile == null) return;
+        locating = true;
+        lookupLocation.setEnabled(false);
+        clearExitLocation(R.string.proxy_location_loading);
+        int revision = upstreamRevision;
+        long generation = RootProxyController.submissionGeneration();
+        LOCATION_WORKER.execute(() -> {
+            RootProxyController.Observation observation = observe(() -> controller.locate(profile, generation));
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                locating = false;
+                lookupLocation.setEnabled(!restoringProfile && !stopping);
+                if (revision != upstreamRevision) return;
+                ProxyLocation place = observation.location();
+                if (place == null) {
+                    showResult(locationStatus, observation, 0);
+                    return;
+                }
+                exitLocation = place;
+                String area = place.area().isEmpty() ? getString(R.string.proxy_location_ready) : place.area();
+                if (place.accuracyKm() > 0) area += "\n" + getString(R.string.proxy_location_accuracy, place.accuracyKm());
+                locationStatus.setText(area);
+                locationCoordinates.setText(getString(R.string.proxy_location_value, place.coordinates()));
+                locationCoordinates.setVisibility(View.VISIBLE);
+                copyLocation.setVisibility(View.VISIBLE);
+            });
+        });
+    }
+
+    private void clearExitLocation(int status) {
+        exitLocation = null;
+        locationStatus.setText(status);
+        locationCoordinates.setText(null);
+        locationCoordinates.setVisibility(View.GONE);
+        copyLocation.setVisibility(View.GONE);
+    }
+
+    private void copyExitLocation() {
+        if (exitLocation == null) return;
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard == null) return;
+        ClipData clip = ClipData.newPlainText(getString(R.string.proxy_location_heading), exitLocation.coordinates());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+            clip.getDescription().setExtras(extras);
+        }
+        clipboard.setPrimaryClip(clip);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            Toast.makeText(this, R.string.proxy_location_copied, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void stopProxy() {
         runObserved(() -> new RootProxyController.Observation(controller.stop(), 0, false), controlResult, true);
     }
@@ -621,6 +714,8 @@ public final class ProxyActivity extends Activity {
 
     private void upstreamChanged() {
         if (restoringProfile) return;
+        upstreamRevision++;
+        clearExitLocation(R.string.proxy_location_idle);
         if (speedRequest != null) cancelSpeed(R.string.proxy_speed_cancelling);
         else speedResult.setVisibility(View.GONE);
         diagnosticResult.setVisibility(View.GONE);
@@ -658,6 +753,7 @@ public final class ProxyActivity extends Activity {
             if (activeResult == diagnosticResult) diagnosticResult.setText(R.string.proxy_cancelled);
         }
         int id = ++operationId;
+        int revision = upstreamRevision;
         if (target == controlResult) routeRevision++;
         RootProxyController.DownloadRequest request = target == speedResult ? speedRequest : null;
         stopping = recovery;
@@ -693,6 +789,11 @@ public final class ProxyActivity extends Activity {
                 setButtons(true);
                 if (request != null && request.isCancelled()) speedResult.setText(R.string.proxy_cancelled);
                 else showResult(target, observation, elapsed);
+                if (connectivity != null && revision == upstreamRevision && !recovery
+                        && (status.startsWith("response") || (target == controlResult && ("routed".equals(status) || status.startsWith("verified")))
+                        || (observation.speed() != null && request != null && !request.isCancelled()))) {
+                    lookupExitLocation();
+                }
             });
         });
     }
@@ -786,6 +887,7 @@ public final class ProxyActivity extends Activity {
             case "start_recovered" -> R.string.proxy_start_recovered;
             case "timeout", "probe_timeout" -> R.string.proxy_timeout;
             case "download_invalid" -> R.string.proxy_download_invalid;
+            case "location_invalid" -> R.string.proxy_location_invalid;
             case "connection_failed" -> R.string.proxy_connection_failed;
             case "invalid_configuration" -> R.string.proxy_invalid;
             case "auth_failed" -> R.string.proxy_auth_failed;
@@ -807,6 +909,7 @@ public final class ProxyActivity extends Activity {
         boolean ready = enabled && !restoringProfile;
         for (Button button : new Button[]{test, appTest, save}) button.setEnabled(ready);
         refresh.setEnabled(!readingStatus);
+        lookupLocation.setEnabled(!restoringProfile && !locating && !stopping);
         speed.setText(speedRequest == null ? R.string.proxy_speed : R.string.proxy_speed_cancel);
         speed.setEnabled(speedRequest == null ? ready : !speedRequest.isCancelled() && !stopping);
         verify.setEnabled(ready && proxyRunning);

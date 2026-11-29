@@ -1,6 +1,10 @@
 <resources>
     <item name="proxy_enable" type="id" />
     <item name="proxy_speed" type="id" />
+    <item name="proxy_location_lookup" type="id" />
+    <item name="proxy_location_status" type="id" />
+    <item name="proxy_location_coordinates" type="id" />
+    <item name="proxy_location_copy" type="id" />
     <item name="proxy_protocol_field" type="id" />
     <item name="proxy_gateway_dns_field" type="id" />
     <item name="proxy_host_field" type="id" />
