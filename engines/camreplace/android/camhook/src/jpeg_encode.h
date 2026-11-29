@@ -30,13 +30,19 @@ extern "C"
                             size_t dst_cap, int quality, uint8_t** out, size_t* out_written,
                             int bt709, int full_range);
 
-  // Returns the encoded pixel dimensions of the original Camera3 JPEG.
-  int cr_camera_jpeg_dimensions(const uint8_t* blob, size_t blob_size,
-                               int* width, int* height);
+  typedef struct cr_camera_jpeg_info
+  {
+    int width;
+    int height;
+    uint8_t orientation;
+  } cr_camera_jpeg_info;
+
+  int cr_read_camera_jpeg(const uint8_t* blob, size_t blob_size, cr_camera_jpeg_info* info);
 
   // Replace only a valid Android Camera3 JPEG BLOB, preserving the buffer on failure.
   int cr_replace_camera_jpeg(uint8_t* dst, size_t dst_size,
-                             const uint8_t* jpeg, size_t jpeg_size);
+                             const uint8_t* jpeg, size_t jpeg_size,
+                             const cr_camera_jpeg_info* expected);
 
 #ifdef __cplusplus
 }

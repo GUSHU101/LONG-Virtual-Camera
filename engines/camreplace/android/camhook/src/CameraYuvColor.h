@@ -126,13 +126,12 @@ inline uint8x8_t pack_vector(int32x4_t lo, int32x4_t hi, uint8_t low,
   return vmin_u8(vmax_u8(vqmovn_u16(narrowed), vdup_n_u8(low)), vdup_n_u8(high));
 }
 
-inline void remap_block(uint8_t* top, uint8_t* bottom, uint8_t* vu,
-                        const Remap& map) noexcept
+inline uint8x8x2_t remap_block(uint8_t* top, uint8_t* bottom, uint8x8_t blue,
+                              uint8x8_t red, const Remap& map) noexcept
 {
-  const auto chroma = vld2_u8(vu);
   const auto center = vdupq_n_s16(128);
-  const auto v = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(chroma.val[0])), center);
-  const auto u = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(chroma.val[1])), center);
+  const auto u = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(blue)), center);
+  const auto v = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(red)), center);
   const auto mix_lo = [&](int16_t u_factor, int16_t v_factor, int32_t bias) {
     return vmlal_n_s16(vmlal_n_s16(vdupq_n_s32(bias), vget_low_s16(u), u_factor),
                       vget_low_s16(v), v_factor);
@@ -158,47 +157,86 @@ inline void remap_block(uint8_t* top, uint8_t* bottom, uint8_t* vu,
                        mix_hi(u_factor, v_factor, 128 * kUnit),
                        map.chroma_min, map.chroma_max);
   };
-  const uint8x8x2_t output{{remap_chroma(map.blue.v, map.red.v),
-                             remap_chroma(map.blue.u, map.red.u)}};
-  vst2_u8(vu, output);
+  return {{remap_chroma(map.blue.u, map.red.u),
+           remap_chroma(map.blue.v, map.red.v)}};
 }
 #endif
 
-} // namespace yuv_color_detail
-
-// Transform a tightly packed NV21 frame to the consumer's SDR encoding.
-// Each VU pair supplies the same luma correction for its four Y samples.
-inline void remap_nv21_color(uint8_t* image, int width, int height, YuvEncoding input,
-                             YuvEncoding output) noexcept
+// Process visible samples only, leaving allocator row padding untouched.
+template <int Step, bool UV = false>
+inline void remap_planes(uint8_t* luma, uint8_t* cb, uint8_t* cr,
+                         int width, int height, size_t y_stride, size_t c_stride,
+                         const Remap& map) noexcept
 {
-  using namespace yuv_color_detail;
-  if (input == output)
-    return;
-  const auto& map = kRemaps[static_cast<unsigned>(input) * 4 + static_cast<unsigned>(output)];
-  auto* vu = image + static_cast<size_t>(width) * height;
   for (int y = 0; y < height; y += 2)
   {
-    auto* top = image + static_cast<size_t>(y) * width;
-    auto* bottom = top + width;
+    auto* top = luma + static_cast<size_t>(y) * y_stride;
+    auto* bottom = top + y_stride;
+    auto* u_row = cb + static_cast<size_t>(y / 2) * c_stride;
+    auto* v_row = cr + static_cast<size_t>(y / 2) * c_stride;
     int x = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
     for (; x <= width - 16; x += 16)
-      remap_block(top + x, bottom + x, vu + x, map);
+    {
+      if constexpr (Step == 1)
+      {
+        auto* u = u_row + x / 2;
+        auto* v = v_row + x / 2;
+        const auto chroma = remap_block(top + x, bottom + x, vld1_u8(u), vld1_u8(v), map);
+        vst1_u8(u, chroma.val[0]);
+        vst1_u8(v, chroma.val[1]);
+      }
+      else
+      {
+        auto* first = (UV ? u_row : v_row) + x;
+        constexpr int u = UV ? 0 : 1, v = UV ? 1 : 0;
+        const auto old = vld2_u8(first);
+        const auto chroma = remap_block(top + x, bottom + x, old.val[u], old.val[v], map);
+        const uint8x8x2_t ordered{{chroma.val[u], chroma.val[v]}};
+        vst2_u8(first, ordered);
+      }
+    }
 #endif
     for (; x < width; x += 2)
     {
-      const int v = vu[x] - 128;
-      const int u = vu[x + 1] - 128;
+      const int c = (x / 2) * Step;
+      const int v = v_row[c] - 128;
+      const int u = u_row[c] - 128;
       const int dy = map.luma_bias + map.red.y * v + map.blue.y * u;
       top[x] = pack(map.luma_scale * top[x] + dy, map.y_min, map.y_max);
       top[x + 1] = pack(map.luma_scale * top[x + 1] + dy, map.y_min, map.y_max);
       bottom[x] = pack(map.luma_scale * bottom[x] + dy, map.y_min, map.y_max);
       bottom[x + 1] = pack(map.luma_scale * bottom[x + 1] + dy, map.y_min, map.y_max);
-      vu[x] = pack(128 * kUnit + map.red.v * v + map.blue.v * u, map.chroma_min, map.chroma_max);
-      vu[x + 1] = pack(128 * kUnit + map.red.u * v + map.blue.u * u, map.chroma_min, map.chroma_max);
+      v_row[c] = pack(128 * kUnit + map.red.v * v + map.blue.v * u, map.chroma_min, map.chroma_max);
+      u_row[c] = pack(128 * kUnit + map.red.u * v + map.blue.u * u, map.chroma_min, map.chroma_max);
     }
-    vu += width;
   }
+}
+
+} // namespace yuv_color_detail
+
+inline void remap_yuv420_color(uint8_t* y, uint8_t* cb, uint8_t* cr,
+                               int width, int height, size_t y_stride, size_t c_stride,
+                               int chroma_step, bool uv_order,
+                               YuvEncoding input, YuvEncoding output) noexcept
+{
+  using namespace yuv_color_detail;
+  if (input == output)
+    return;
+  const auto& map = kRemaps[static_cast<unsigned>(input) * 4 + static_cast<unsigned>(output)];
+  if (chroma_step == 1)
+    remap_planes<1>(y, cb, cr, width, height, y_stride, c_stride, map);
+  else if (uv_order)
+    remap_planes<2, true>(y, cb, cr, width, height, y_stride, c_stride, map);
+  else
+    remap_planes<2>(y, cb, cr, width, height, y_stride, c_stride, map);
+}
+
+inline void remap_nv21_color(uint8_t* image, int width, int height, YuvEncoding input,
+                             YuvEncoding output) noexcept
+{
+  auto* vu = image + static_cast<size_t>(width) * height;
+  remap_yuv420_color(image, vu + 1, vu, width, height, width, width, 2, false, input, output);
 }
 
 } // namespace cr::camhook

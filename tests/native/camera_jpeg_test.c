@@ -96,6 +96,17 @@ static void verify_jpeg_capacity(const uint8_t* nv21, size_t src_size, int width
   assert(encoded == NULL && size == 0);
 }
 
+static void write_blob(uint8_t* blob, size_t capacity, const uint8_t* jpeg, size_t length)
+{
+  memset(blob, 0xa5, capacity);
+  memcpy(blob, jpeg, length);
+  uint8_t* tail = blob + capacity - CR_CAMERA_JPEG_TRAILER_BYTES;
+  const uint8_t trailer[] = {0xff, 0x00, 0xa5, 0xa5};
+  memcpy(tail, trailer, sizeof(trailer));
+  const uint32_t size = (uint32_t) length;
+  memcpy(tail + sizeof(trailer), &size, sizeof(size));
+}
+
 int main(void)
 {
   verify_encoded_colors(0, 0);
@@ -113,12 +124,9 @@ int main(void)
   }
   uint8_t blob[BLOB_BYTES];
   uint8_t original[BLOB_BYTES];
-  memset(blob, 0xa5, sizeof(blob));
   const size_t tail = sizeof(blob) - CR_CAMERA_JPEG_TRAILER_BYTES;
-  const uint8_t trailer[] = {0xff, 0x00, 0xa5, 0xa5, 4, 0, 0, 0};
-  const uint8_t original_jpeg[] = {0xff, 0xd8, 0xff, 0xd9};
-  memcpy(blob, original_jpeg, sizeof(original_jpeg));
-  memcpy(blob + tail, trailer, sizeof(trailer));
+  const uint8_t empty_jpeg[] = {0xff, 0xd8, 0xff, 0xd9};
+  write_blob(blob, sizeof(blob), empty_jpeg, sizeof(empty_jpeg));
   memcpy(original, blob, sizeof(blob));
 
   uint8_t* jpeg = blob;
@@ -137,78 +145,99 @@ int main(void)
   assert(jpeg && length > 1024 && length <= tail);
   verify_jpeg_capacity(nv21, sizeof(nv21), WIDTH, HEIGHT, tail, jpeg, length);
 
+  const cr_camera_jpeg_info capture = {WIDTH, HEIGHT, 1};
+  cr_camera_jpeg_info decoded;
+  assert(cr_read_camera_jpeg(blob, sizeof(blob), &decoded) != 0);
+  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length, &capture) != 0);
+  assert(memcmp(blob, original, sizeof(blob)) == 0);
+
+  uint8_t* different = NULL;
+  size_t different_size = 0;
+  assert(cr_nv21_to_jpeg(nv21, sizeof(nv21), WIDTH / 2, HEIGHT, tail, 85,
+                        &different, &different_size) == 0);
+  write_blob(blob, sizeof(blob), jpeg, length);
+  memcpy(original, blob, sizeof(blob));
+  assert(cr_replace_camera_jpeg(blob, sizeof(blob), different, different_size, &capture) != 0);
+  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length - 1, &capture) != 0);
+  assert(memcmp(blob, original, sizeof(blob)) == 0);
+  write_blob(blob, sizeof(blob), different, different_size);
+  memcpy(original, blob, sizeof(blob));
+  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length, &capture) != 0);
+  assert(memcmp(blob, original, sizeof(blob)) == 0);
+  free(different);
+
+  write_blob(blob, sizeof(blob), jpeg, length - 1);
+  assert(cr_read_camera_jpeg(blob, sizeof(blob), &decoded) != 0);
+  assert(decoded.width == 0 && decoded.height == 0);
+  write_blob(blob, sizeof(blob), jpeg, length);
   blob[tail] = 0x00;
   blob[tail + 1] = 0x01; // Android JPEG APP segments use the same BLOB format.
   memcpy(original, blob, sizeof(blob));
-  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length) != 0);
+  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length, &capture) != 0);
   assert(memcmp(blob, original, sizeof(blob)) == 0);
 
-  int capture_width = 0, capture_height = 0;
-  assert(cr_camera_jpeg_dimensions(blob, sizeof(blob), &capture_width, &capture_height) != 0);
-  memcpy(blob + tail, trailer, sizeof(trailer));
-  assert(cr_camera_jpeg_dimensions(blob, sizeof(blob), &capture_width, &capture_height) != 0);
-  memcpy(original, blob, sizeof(blob));
-  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length - 1) != 0);
-  assert(cr_replace_camera_jpeg(blob, sizeof(blob), original_jpeg, sizeof(original_jpeg)) != 0);
-  assert(memcmp(blob, original, sizeof(blob)) == 0);
-  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length) == 0);
+  const size_t plain_size = length + CR_CAMERA_JPEG_TRAILER_BYTES;
+  write_blob(blob, plain_size, jpeg, length);
+  assert(cr_replace_camera_jpeg(blob, plain_size, jpeg, length, &capture) == 0);
   assert(memcmp(blob, jpeg, length) == 0);
-  assert(blob[tail] == 0xff && blob[tail + 1] == 0x00);
-  assert(blob[tail + 2] == 0 && blob[tail + 3] == 0);
+  assert(blob[length] == 0xff && blob[length + 1] == 0x00);
+  assert(blob[length + 2] == 0 && blob[length + 3] == 0);
   uint32_t written = 0;
-  memcpy(&written, blob + tail + 4, sizeof(written));
+  memcpy(&written, blob + length + 4, sizeof(written));
   assert(written == length);
-  assert(cr_camera_jpeg_dimensions(blob, sizeof(blob), &capture_width, &capture_height) == 0);
-  assert(capture_width == WIDTH && capture_height == HEIGHT);
-  const uint32_t truncated_size = 6;
-  memcpy(blob + tail + 4, &truncated_size, sizeof(truncated_size));
-  assert(cr_camera_jpeg_dimensions(blob, sizeof(blob), &capture_width, &capture_height) != 0);
-  assert(capture_width == 0 && capture_height == 0);
+  assert(cr_read_camera_jpeg(blob, plain_size, &decoded) == 0);
+  assert(decoded.width == WIDTH && decoded.height == HEIGHT && decoded.orientation == 1);
 
-  const uint8_t rotated_jpeg[] = {
-      0xff, 0xd8, 0xff, 0xe1, 0, 0x22, 'E', 'x', 'i', 'f', 0, 0,
+  const uint8_t exif[] = {
+      0xff, 0xe1, 0, 0x22, 'E', 'x', 'i', 'f', 0, 0,
       'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1,
-      0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0xff, 0xd9};
-  memcpy(blob, rotated_jpeg, sizeof(rotated_jpeg));
-  const uint32_t original_size = sizeof(rotated_jpeg);
-  memcpy(blob + tail + 4, &original_size, sizeof(original_size));
-  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length) == 0);
-  assert(memcmp(blob + 6, "Exif\0\0", 6) == 0);
-  assert(blob[30] == 6); // Retains a 90-degree clockwise display rotation.
-  assert(memcmp(blob + 38, jpeg + 2, length - 2) == 0);
-  memcpy(&written, blob + tail + 4, sizeof(written));
-  assert(written == length + 36);
-
-  const size_t exact_tail = length + CR_CAMERA_JPEG_ORIENTATION_BYTES;
-  const size_t exact_size = exact_tail + CR_CAMERA_JPEG_TRAILER_BYTES;
+      0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0};
+  uint8_t rotated[BLOB_BYTES];
+  const size_t rotated_size = length + sizeof(exif);
+  memcpy(rotated, jpeg, 2);
+  memcpy(rotated + 2, exif, sizeof(exif));
+  memcpy(rotated + 2 + sizeof(exif), jpeg + 2, length - 2);
+  const cr_camera_jpeg_info rotated_capture = {WIDTH, HEIGHT, 6};
+  const size_t exact_size = rotated_size + CR_CAMERA_JPEG_TRAILER_BYTES;
   assert(exact_size <= sizeof(blob));
-  memcpy(blob, rotated_jpeg, sizeof(rotated_jpeg));
-  memcpy(blob + exact_tail, trailer, sizeof(trailer));
-  memcpy(blob + exact_tail + 4, &original_size, sizeof(original_size));
-  assert(cr_replace_camera_jpeg(blob, exact_size, jpeg, length) == 0);
-  memcpy(&written, blob + exact_tail + 4, sizeof(written));
-  assert(written == exact_tail);
-  memcpy(blob, rotated_jpeg, sizeof(rotated_jpeg));
-  memcpy(blob + exact_tail - 1, trailer, sizeof(trailer));
-  memcpy(blob + exact_tail - 1 + 4, &original_size, sizeof(original_size));
+  write_blob(blob, exact_size, rotated, rotated_size);
+  memcpy(original, blob, exact_size);
+  assert(cr_read_camera_jpeg(blob, exact_size, &decoded) == 0 && decoded.orientation == 6);
+  assert(cr_replace_camera_jpeg(blob, exact_size, jpeg, length, &capture) != 0);
+  assert(memcmp(blob, original, exact_size) == 0);
+  assert(cr_replace_camera_jpeg(blob, exact_size, jpeg, length, &rotated_capture) == 0);
+  assert(memcmp(blob + 6, "Exif\0\0", 6) == 0);
+  assert(memcmp(blob + 38, jpeg + 2, length - 2) == 0);
+  memcpy(&written, blob + rotated_size + 4, sizeof(written));
+  assert(written == rotated_size);
+  assert(cr_read_camera_jpeg(blob, exact_size, &decoded) == 0 && decoded.orientation == 6);
+
+  // The original JPEG must be valid and fit so this exercises the
+  // replacement's capacity check after accounting for its EXIF segment.
+  uint8_t* small = NULL;
+  size_t small_size = 0;
+  memset(nv21, 128, sizeof(nv21));
+  assert(cr_nv21_to_jpeg(nv21, sizeof(nv21), WIDTH, HEIGHT, 1024, 85, &small, &small_size) == 0);
+  assert(small_size + sizeof(exif) < rotated_size);
+  memcpy(rotated, small, 2);
+  memcpy(rotated + 2 + sizeof(exif), small + 2, small_size - 2);
+  write_blob(blob, exact_size - 1, rotated, small_size + sizeof(exif));
+  assert(cr_read_camera_jpeg(blob, exact_size - 1, &decoded) == 0 && decoded.orientation == 6);
   memcpy(original, blob, exact_size - 1);
-  assert(cr_replace_camera_jpeg(blob, exact_size - 1, jpeg, length) != 0);
+  assert(cr_replace_camera_jpeg(blob, exact_size - 1, jpeg, length, &rotated_capture) != 0);
   assert(memcmp(blob, original, exact_size - 1) == 0);
 
-  memcpy(blob, rotated_jpeg, sizeof(rotated_jpeg));
+  write_blob(blob, sizeof(blob), rotated, small_size + sizeof(exif));
   blob[8] = 'X'; // A different APP1 type contributes no orientation.
-  memcpy(blob + tail, trailer, sizeof(trailer));
-  memcpy(blob + tail + 4, &original_size, sizeof(original_size));
-  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length) == 0);
+  assert(cr_replace_camera_jpeg(blob, sizeof(blob), jpeg, length, &capture) == 0);
   assert(memcmp(blob, jpeg, length) == 0);
   free(jpeg);
 
-  memset(nv21, 128, sizeof(nv21));
-  assert(cr_nv21_to_jpeg(nv21, sizeof(nv21), WIDTH, HEIGHT, 1024, 85, &jpeg, &length) == 0);
-  assert(length < 1024);
+  assert(small_size < 1024);
   int components = 0;
-  uint8_t* pixels = stbi_load_from_memory(jpeg, (int) length, &capture_width, &capture_height, &components, 3);
+  int capture_width = 0, capture_height = 0;
+  uint8_t* pixels = stbi_load_from_memory(small, (int) small_size, &capture_width, &capture_height, &components, 3);
   assert(pixels && capture_width == WIDTH && capture_height == HEIGHT);
   stbi_image_free(pixels);
-  free(jpeg);
+  free(small);
 }

@@ -4,10 +4,69 @@
 
 #include <array>
 #include <cassert>
+#include <vector>
+
+static void verify_padded_color_planes(int width, int height, int chroma_step, bool uv_order)
+{
+  using cr::camhook::YuvEncoding;
+  constexpr uint8_t padding = 0xcc;
+  const size_t y_stride = width + 31;
+  const size_t c_width = width / 2;
+  const size_t c_stride = c_width * chroma_step + 15;
+  const size_t c_rows = height / 2;
+  const size_t pixels = static_cast<size_t>(width) * height;
+  const size_t u_offset = chroma_step == 1 || uv_order ? 0 : 1;
+  const size_t v_offset = chroma_step == 1 ? c_stride * c_rows : 1 - u_offset;
+  std::vector<uint8_t> reference(pixels + pixels / 2);
+  for (size_t i = 0; i < reference.size(); ++i)
+    reference[i] = static_cast<uint8_t>((i * 79 + i / 3) & 255);
+  std::vector<uint8_t> y(y_stride * height, padding);
+  std::vector<uint8_t> chroma((chroma_step == 1 ? 2 : 1) * c_stride * c_rows, padding);
+  auto* cb = chroma.data() + u_offset;
+  auto* cr = chroma.data() + v_offset;
+  for (int row = 0; row < height; ++row)
+    std::copy_n(reference.data() + static_cast<size_t>(row) * width, width,
+                y.data() + row * y_stride);
+  for (size_t row = 0; row < c_rows; ++row)
+    for (size_t col = 0; col < c_width; ++col)
+    {
+      const auto at = row * c_stride + chroma_step * col;
+      const auto packed = pixels + row * width + 2 * col;
+      cr[at] = reference[packed];
+      cb[at] = reference[packed + 1];
+    }
+  cr::camhook::remap_nv21_color(reference.data(), width, height,
+                               YuvEncoding::Bt709Limited, YuvEncoding::Bt601Full);
+  cr::camhook::remap_yuv420_color(y.data(), cb, cr, width, height, y_stride, c_stride,
+                                 chroma_step, uv_order,
+                                 YuvEncoding::Bt709Limited, YuvEncoding::Bt601Full);
+  for (int row = 0; row < height; ++row)
+  {
+    const auto* p = y.data() + row * y_stride;
+    assert(std::equal(p, p + width, reference.data() + static_cast<size_t>(row) * width));
+    assert(std::all_of(p + width, p + y_stride, [](uint8_t x) { return x == padding; }));
+  }
+  for (size_t row = 0; row < c_rows; ++row)
+    for (size_t col = 0; col < c_width; ++col)
+    {
+      const auto at = row * c_stride + chroma_step * col;
+      const auto packed = pixels + row * width + 2 * col;
+      assert(cr[at] == reference[packed] && cb[at] == reference[packed + 1]);
+    }
+  for (size_t row = 0; row < chroma.size() / c_stride; ++row)
+  {
+    const auto* p = chroma.data() + row * c_stride;
+    assert(std::all_of(p + c_width * chroma_step, p + c_stride,
+                       [](uint8_t x) { return x == padding; }));
+  }
+}
 
 int main()
 {
   using cr::camhook::YuvEncoding;
+  verify_padded_color_planes(34, 6, 1, false);
+  verify_padded_color_planes(34, 6, 2, false);
+  verify_padded_color_planes(3840, 2160, 2, true);
   constexpr auto jfif = cr::camhook::camera_sdr_yuv_encoding(0x08c20000);
   constexpr auto limited709 = cr::camhook::camera_sdr_yuv_encoding(0x10c10000);
   static_assert(jfif == YuvEncoding::Bt601Full);

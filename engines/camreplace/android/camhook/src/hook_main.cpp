@@ -768,10 +768,10 @@ static bool describe_yuv420(LockedView& view, int width, int height,
     const size_t chroma_span = static_cast<size_t>(height / 2 - 1) * cstride + width / 2;
     if (distance < chroma_span)
       return false;
-    view.cb = static_cast<uint8_t*>(cb);
-    view.cr = static_cast<uint8_t*>(cr);
   }
   view.y = static_cast<uint8_t*>(y);
+  view.cb = static_cast<uint8_t*>(cb);
+  view.cr = static_cast<uint8_t*>(cr);
   view.ystride = ystride;
   view.uvstride = cstride;
   return true;
@@ -994,10 +994,8 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
   if (H != 1)
     return false;
   const size_t buf_capacity = (size_t) W;
-  constexpr size_t overhead = CR_CAMERA_JPEG_TRAILER_BYTES + CR_CAMERA_JPEG_ORIENTATION_BYTES;
-  if (buf_capacity < overhead + 1024)
+  if (buf_capacity < CR_CAMERA_JPEG_TRAILER_BYTES + 1024)
     return false;
-  const size_t encode_cap = buf_capacity - overhead;
 
   const void* handle = anb->handle;
   if (!handle)
@@ -1013,13 +1011,19 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
       LOGW("blob: could not lock %zu-byte JPEG buffer", buf_capacity);
     return false;
   }
-  int target_w = 0, target_h = 0;
+  cr_camera_jpeg_info capture{};
   {
     BlobLockGuard blob_lock(handle, ahb_handle, lock_path);
-    if (cr_camera_jpeg_dimensions(static_cast<const uint8_t*>(vaddr), buf_capacity,
-                                  &target_w, &target_h) != 0 || !blob_lock.unlock())
+    if (cr_read_camera_jpeg(static_cast<const uint8_t*>(vaddr), buf_capacity,
+                            &capture) != 0 || !blob_lock.unlock())
       return false;
   }
+  const size_t orientation_bytes = capture.orientation == 1 ? 0 : CR_CAMERA_JPEG_ORIENTATION_BYTES;
+  const size_t overhead = CR_CAMERA_JPEG_TRAILER_BYTES + orientation_bytes;
+  if (buf_capacity < overhead + 1024)
+    return false;
+  const size_t encode_cap = buf_capacity - overhead;
+  const int target_w = capture.width, target_h = capture.height;
   PinnedSlot source;
   if (!g_shm.pin_current(source))
     return false;
@@ -1109,7 +1113,7 @@ static bool overwrite_blob_jpeg(ANWB* anb, int fence)
           CR_CHANNEL_STATE_READY ||
       atomic_load_explicit(&source.header->generation, memory_order_acquire) != source.generation ||
       cr_replace_camera_jpeg(static_cast<uint8_t*>(vaddr), buf_capacity,
-                             jpeg.data.get(), jpeg.size) != 0)
+                             jpeg.data.get(), jpeg.size, &capture) != 0)
     return false;
   if (!blob_lock.unlock())
     return false;
@@ -2135,6 +2139,13 @@ static cr::camhook::ReplacementOutcome overwrite_nv21(ANWB* anb, int fence,
                              (int) view.ystride, (int) view.uvstride, zoom);
 
   source.release_read();
+  // Larger streams bypass the packed-frame cache. Correct the mapped
+  // planes directly so 4K recording keeps its requested color encoding
+  // without allocating another full-resolution image.
+  if (!scaled_guard.owns_lock() && input_encoding != output_encoding)
+    cr::camhook::remap_yuv420_color(view.y, view.cb, view.cr, W, H,
+                                    view.ystride, view.uvstride, view.vu ? 2 : 1,
+                                    view.uv_swapped, input_encoding, output_encoding);
   if (scaled_guard.owns_lock())
     scaled_guard.unlock();
   const bool replaced = unlock(handle, ahb, view);
