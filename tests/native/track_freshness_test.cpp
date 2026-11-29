@@ -67,6 +67,9 @@ static void verify_video_playout()
   assert(first && first->time == start + 40ms);
   video.reset();
   assert(video.schedule(30, start + 20ms)->reset);
+  assert(!Playout::expired(start, start + 200ms));
+  assert(Playout::expired(start, start + 201ms));
+  assert(Playout::expired(start, start + 3s));
 }
 
 int main()

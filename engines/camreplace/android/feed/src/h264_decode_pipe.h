@@ -666,6 +666,13 @@ public:
     // instead of replacing the visible slot several times in a burst.
     while (pending_count > 1 && pending[(pending_head + 1) % pending.size()].due <= now)
       discard_pending();
+    // A frozen feeder may resume with old writer slots still reserved.
+    // Never give an expired image a new publication timestamp.
+    if (cr::feed::VideoPlayoutClock::expired(pending[pending_head].queued, now))
+    {
+      discard_pending();
+      return;
+    }
     const auto frame = take_pending();
     const auto wait = std::chrono::duration_cast<std::chrono::microseconds>(now - frame.queued);
     publish_slot(frame.slot, frame.color, static_cast<uint64_t>(wait.count()));

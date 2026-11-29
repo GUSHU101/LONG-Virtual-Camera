@@ -29,6 +29,11 @@ public:
 
   void reset() noexcept { last_pts_ = -1; }
 
+  static bool expired(Clock::time_point queued, Clock::time_point now) noexcept
+  {
+    return now - queued > Milliseconds(200);
+  }
+
   std::optional<Deadline> schedule(int64_t pts, Clock::time_point now) noexcept
   {
     if (pts < 0)
