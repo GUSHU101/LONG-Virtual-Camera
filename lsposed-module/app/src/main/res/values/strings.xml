@@ -161,6 +161,8 @@
     <string name="proxy_diagnostics_open">网络诊断 · 展开</string>
     <string name="proxy_diagnostics_close">网络诊断 · 收起</string>
     <string name="proxy_speed">测速</string>
+    <string name="proxy_speed_cancel">取消测速</string>
+    <string name="proxy_speed_cancelling">正在结束本次测速…</string>
     <string name="proxy_speed_running">正在通过该上游下载 8 MB…</string>
     <string name="proxy_speed_result">下载 %1$.1f Mbps · 首字节 %2$d ms\n%3$s</string>
     <string name="proxy_speed_cloudflare">网关解析使用 Cloudflare HTTPS DNS</string>

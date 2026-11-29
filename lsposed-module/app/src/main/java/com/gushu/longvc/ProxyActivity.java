@@ -53,6 +53,7 @@ import javax.net.ssl.SSLException;
 
 public final class ProxyActivity extends Activity {
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService STATUS_WORKER = Executors.newSingleThreadExecutor();
     private RootProxyController controller;
     private ProxyProfileStore profileStore;
     private LinearLayout fields;
@@ -85,6 +86,7 @@ public final class ProxyActivity extends Activity {
     private Button save;
     private Button forget;
     private TextView activeResult;
+    private RootProxyController.DownloadRequest speedRequest;
     private boolean hasSavedProfile;
     private boolean restoringProfile;
     private boolean busy;
@@ -92,13 +94,14 @@ public final class ProxyActivity extends Activity {
     private boolean starting;
     private boolean proxyRunning;
     private boolean recoveryRequired;
+    private boolean readingStatus;
+    private boolean refreshRequested;
     private boolean importingEndpoint;
     private int operationId;
+    private int routeRevision;
     private ConnectivityManager connectivity;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable refreshNetwork = () -> {
-        if (!busy && !restoringProfile) checkStatus();
-    };
+    private final Runnable refreshNetwork = this::checkStatus;
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) { networkChanged(); }
         @Override public void onLost(Network network) { networkChanged(); }
@@ -116,15 +119,23 @@ public final class ProxyActivity extends Activity {
         super.onStart();
         connectivity = getSystemService(ConnectivityManager.class);
         if (connectivity != null) connectivity.registerDefaultNetworkCallback(networkCallback, main);
-        if (!busy && !restoringProfile) checkStatus();
+        checkStatus();
     }
 
     @Override
     protected void onStop() {
         if (connectivity != null) connectivity.unregisterNetworkCallback(networkCallback);
         connectivity = null;
+        routeRevision++;
+        refreshRequested = false;
         main.removeCallbacks(refreshNetwork);
         super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (speedRequest != null) controller.cancelDownload(speedRequest);
+        super.onDestroy();
     }
 
     @Override
@@ -152,6 +163,7 @@ public final class ProxyActivity extends Activity {
         page.addView(content);
         buildProfile(content);
         buildDiagnostics(content);
+        observeUpstreamEdits();
         setContentView(layout);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -268,6 +280,7 @@ public final class ProxyActivity extends Activity {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 updateProtocolFields(ProxyProfile.Protocol.values()[position]);
+                if (diagnosticResult != null) upstreamChanged();
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
@@ -347,7 +360,6 @@ public final class ProxyActivity extends Activity {
                 }
                 setFormEnabled(true);
                 setButtons(!busy);
-                if (!busy && connectivity != null) checkStatus();
             });
         });
     }
@@ -408,11 +420,23 @@ public final class ProxyActivity extends Activity {
     }
 
     private void measureSpeed() {
+        if (speedRequest != null) {
+            cancelSpeed(R.string.proxy_speed_cancelling);
+            return;
+        }
         dismissKeyboard();
         ProxyProfile profile = profile(speedResult);
         if (profile == null) return;
         long generation = RootProxyController.submissionGeneration();
-        runObserved(() -> controller.download(profile, generation), speedResult, false);
+        RootProxyController.DownloadRequest request = new RootProxyController.DownloadRequest();
+        speedRequest = request;
+        runObserved(() -> controller.download(profile, generation, request), speedResult, false);
+    }
+
+    private void cancelSpeed(int feedback) {
+        controller.cancelDownload(speedRequest);
+        speedResult.setText(feedback);
+        setButtons(!busy);
     }
 
     private void stopProxy() {
@@ -453,7 +477,34 @@ public final class ProxyActivity extends Activity {
     }
 
     private void checkStatus() {
-        runObserved(controller::status, routeStatus, false);
+        if (connectivity == null) return;
+        if (readingStatus || starting || stopping) {
+            refreshRequested = true;
+            return;
+        }
+        readingStatus = true;
+        refreshRequested = false;
+        refresh.setEnabled(false);
+        int revision = routeRevision;
+        STATUS_WORKER.execute(() -> {
+            RootProxyController.Observation observation = observe(controller::status);
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                readingStatus = false;
+                refresh.setEnabled(true);
+                if (connectivity == null) return;
+                if (revision == routeRevision && !starting && !stopping) {
+                    updateProxyState(observation.code());
+                    showResult(routeStatus, observation, 0);
+                    setButtons(!busy);
+                }
+                if (refreshRequested) checkStatus();
+                else if (proxyRunning || recoveryRequired) {
+                    main.removeCallbacks(refreshNetwork);
+                    main.postDelayed(refreshNetwork, 8000);
+                }
+            });
+        });
     }
 
     private String testAddress() {
@@ -555,6 +606,26 @@ public final class ProxyActivity extends Activity {
         });
     }
 
+    private void observeUpstreamEdits() {
+        TextWatcher credentials = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable value) { upstreamChanged(); }
+        };
+        for (EditText input : new EditText[]{host, port, user, password, sni}) input.addTextChangedListener(credentials);
+        dnsResolver.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) { upstreamChanged(); }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+    }
+
+    private void upstreamChanged() {
+        if (restoringProfile) return;
+        if (speedRequest != null) cancelSpeed(R.string.proxy_speed_cancelling);
+        else speedResult.setVisibility(View.GONE);
+        diagnosticResult.setVisibility(View.GONE);
+    }
+
     private final class ProxyHostInput extends EditText {
         ProxyHostInput() { super(ProxyActivity.this); }
 
@@ -582,58 +653,69 @@ public final class ProxyActivity extends Activity {
 
     private void runObserved(Callable<RootProxyController.Observation> task, TextView target, boolean recovery) {
         if (stopping) return;
-        if (recovery && (activeResult == speedResult || activeResult == diagnosticResult)) {
-            activeResult.setText(R.string.proxy_cancelled);
+        if (recovery) {
+            if (speedRequest != null) cancelSpeed(R.string.proxy_speed_cancelling);
+            if (activeResult == diagnosticResult) diagnosticResult.setText(R.string.proxy_cancelled);
         }
         int id = ++operationId;
+        if (target == controlResult) routeRevision++;
+        RootProxyController.DownloadRequest request = target == speedResult ? speedRequest : null;
         stopping = recovery;
         busy = true;
         setButtons(false);
-        boolean statusOnly = target == routeStatus;
         activeResult = target;
         target.setVisibility(View.VISIBLE);
-        if (!statusOnly) target.setText(target == speedResult ? R.string.proxy_speed_running : R.string.proxy_working);
+        target.setText(target == speedResult ? R.string.proxy_speed_running : R.string.proxy_working);
         (recovery ? RootProxyController.RECOVERY_WORKER : WORKER).execute(() -> {
-            RootProxyController.Observation observed = new RootProxyController.Observation("unknown", 0, false);
             long begin = SystemClock.elapsedRealtime();
-            try {
-                observed = task.call();
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            } catch (Exception unavailable) {
-                // Root and core output may contain credentials. Use localized codes.
-            }
+            RootProxyController.Observation observation = observe(task);
             long elapsed = SystemClock.elapsedRealtime() - begin;
-            RootProxyController.Observation observation = observed;
             String status = observation.code();
             runOnUiThread(() -> {
-                if (isDestroyed() || isFinishing() || id != operationId) return;
+                if (isDestroyed() || isFinishing()) return;
+                if (request != null && speedRequest == request) speedRequest = null;
+                if ("profile_saved".equals(status)) hasSavedProfile = true;
+                if ("profile_forgotten".equals(status)) hasSavedProfile = false;
+                if (id != operationId) {
+                    if (target == profileResult) showResult(target, observation, elapsed);
+                    if (request != null) speedResult.setText(R.string.proxy_cancelled);
+                    setButtons(!busy);
+                    return;
+                }
                 activeResult = null;
                 busy = false;
                 stopping = false;
-                if (target == controlResult) starting = false;
-                if (statusOnly || target == controlResult) updateProxyState(status);
-                if ("profile_saved".equals(status)) hasSavedProfile = true;
-                if ("profile_forgotten".equals(status)) hasSavedProfile = false;
-                setButtons(true);
-                String message = operationMessage(observation, elapsed);
-                if (observation.policyLimited()) message += "\n" + getString(R.string.proxy_policy_partial);
-                if (observation.healthSeconds() > 0) {
-                    String time = DateFormat.getTimeFormat(this).format(new Date(observation.healthSeconds() * 1000L));
-                    message += "\n" + getString(R.string.proxy_health_time, time);
-                }
-                target.setText(message);
-                if (connectivity == null) return;
-                if (!statusOnly) {
+                if (target == controlResult) {
+                    starting = false;
+                    updateProxyState(status);
                     checkStatus();
-                } else if ("routed".equals(status) || "route_unverified".equals(status)
-                        || "recovery_retrying".equals(status)
-                        || "healthy".equals(status) || status.startsWith("health_")) {
-                    main.removeCallbacks(refreshNetwork);
-                    main.postDelayed(refreshNetwork, 8000);
                 }
+                setButtons(true);
+                if (request != null && request.isCancelled()) speedResult.setText(R.string.proxy_cancelled);
+                else showResult(target, observation, elapsed);
             });
         });
+    }
+
+    private static RootProxyController.Observation observe(Callable<RootProxyController.Observation> task) {
+        try {
+            return task.call();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception unavailable) {
+            // Root and core output may contain credentials. Use localized codes.
+        }
+        return new RootProxyController.Observation("unknown", 0, false);
+    }
+
+    private void showResult(TextView target, RootProxyController.Observation observation, long elapsed) {
+        String message = operationMessage(observation, elapsed);
+        if (observation.policyLimited()) message += "\n" + getString(R.string.proxy_policy_partial);
+        if (observation.healthSeconds() > 0) {
+            String time = DateFormat.getTimeFormat(this).format(new Date(observation.healthSeconds() * 1000L));
+            message += "\n" + getString(R.string.proxy_health_time, time);
+        }
+        if (!message.contentEquals(target.getText())) target.setText(message);
     }
 
     private String operationMessage(RootProxyController.Observation observation, long elapsed) {
@@ -723,7 +805,10 @@ public final class ProxyActivity extends Activity {
 
     private void setButtons(boolean enabled) {
         boolean ready = enabled && !restoringProfile;
-        for (Button button : new Button[]{speed, refresh, test, appTest, save}) button.setEnabled(ready);
+        for (Button button : new Button[]{test, appTest, save}) button.setEnabled(ready);
+        refresh.setEnabled(!readingStatus);
+        speed.setText(speedRequest == null ? R.string.proxy_speed : R.string.proxy_speed_cancel);
+        speed.setEnabled(speedRequest == null ? ready : !speedRequest.isCancelled() && !stopping);
         verify.setEnabled(ready && proxyRunning);
         forget.setEnabled(ready && hasSavedProfile);
         forget.setVisibility(hasSavedProfile ? View.VISIBLE : View.GONE);

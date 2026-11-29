@@ -73,6 +73,11 @@ read_network() {
         scoped4=$(scoped_rules -4 "$rules4") && scoped6=$(scoped_rules -6 "$rules6")
 }
 
+read_network_snapshot() {
+    # Retry the whole read so one transient failure never mixes two snapshots.
+    read_network || { sleep 0.15; read_network; }
+}
+
 scoped_rules() {
     normalized=$(printf '%s\n' "$2" | route_awk -v mode=rules -v family="${1#-}" \
         -v first="$RULE_START" -v last="$RULE_END" -v table="$TABLE" -v recovery="${3:-0}") || return 1
@@ -352,21 +357,44 @@ fetch() {
 
 monotonic_ms() { awk '{ split($1, t, "."); printf "%.0f\n", t[1]*1000 + t[2]*10 }' /proc/uptime; }
 
+download_cancelled() { cancelled || { [ -n "$download_dir" ] && [ -f "$download_dir/cancelled" ]; }; }
+
+download_transfer() {
+    "$BIN" tools fetch -c "$probe" -o upstream -- "$address" </dev/null &
+    child=$!
+    while kill -0 "$child" 2>/dev/null; do
+        stop_code=0
+        if download_cancelled; then stop_code=125
+        elif [ "$(monotonic_ms)" -ge "$deadline" ]; then stop_code=124
+        fi
+        if [ "$stop_code" -ne 0 ]; then
+            kill -KILL "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+            return "$stop_code"
+        fi
+        sleep 0.15
+    done
+    wait "$child"
+}
+
 download_probe() {
     sample=8000000
     address="https://speed.cloudflare.com/__down?bytes=$sample"
     begin=$(monotonic_ms)
-    (
+    deadline=$((begin + 15000))
+    if (
+        exec 9>&-
         set -o pipefail
-        timeout -k 0.2 15 "$BIN" tools fetch -c "$probe" -o upstream -- "$address" 2> "$probe.error" |
+        download_transfer 2> "$probe.error" |
             {
                 dd bs=1 count=1 2>/dev/null
                 monotonic_ms >&7
                 head -c "$sample"
-            } 7> "$probe.first" | wc -c > "$probe.bytes"
-    )
-    result=$?
-    end=$(monotonic_ms)
+                monotonic_ms >&8
+            } 7> "$probe.first" 8> "$probe.end" | wc -c > "$probe.bytes"
+    ); then result=0; else result=$?; fi
+    if download_cancelled || [ "$result" -eq 125 ]; then reason=cancelled; return 1; fi
+    read -r end < "$probe.end" || end=0
     read -r bytes < "$probe.bytes" || bytes=0
     read -r first < "$probe.first" || first=0
     if [ "$bytes" = "$sample" ] && [ "$result" -eq 0 ] && [ "$first" -ge "$begin" ] && [ "$end" -gt "$first" ]; then
@@ -525,6 +553,11 @@ if [ "$action" != status ]; then
 fi
 case "$action" in
     status)
+        if current_session && [ -f start.epoch ] && [ "$(fence)" != "$(cat start.epoch 2>/dev/null)" ]; then
+            recovery=$(cat last_recovery 2>/dev/null || true)
+            case "$recovery" in recovery_retrying|recovery_unverified) echo "proxy=$recovery" ;; *) echo proxy=stop_pending ;; esac
+            exit 0
+        fi
         if running; then
             if route_ready; then
                 if policy_overrides; then echo proxy_policy=partial; fi
@@ -533,7 +566,7 @@ case "$action" in
                 echo proxy=route_unverified
             fi
         else
-            read_network || fail route_unavailable
+            read_network_snapshot || fail route_unavailable
             recovery=$(cat last_recovery 2>/dev/null || true)
             case "$recovery" in recovery_retrying|recovery_unverified|crash_recovered) echo "proxy=$recovery"; exit 0 ;; esac
             if has_routes || current_session; then echo proxy=residue; else echo proxy=stopped; fi
@@ -544,7 +577,7 @@ case "$action" in
         cancelled && fail cancelled
         running && fail already_running
         [ -c /dev/tun ] && command -v ip >/dev/null || fail unsupported
-        read_network || fail route_unavailable
+        read_network_snapshot || fail route_unavailable
         cancelled && fail cancelled
         has_routes && fail route_busy
         if competing_proxy; then :; elif [ "$?" -eq 1 ]; then fail competing_proxy; else fail conflict_unknown; fi
@@ -630,7 +663,7 @@ case "$action" in
             IFS= read -r url && valid_url "$url" || fail invalid_configuration
         fi
         probe=$(mktemp probe.XXXXXX) || fail io
-        trap 'rm -f -- "$probe" "$probe.result" "$probe.bytes" "$probe.error" "$probe.first" "$probe.ms"' EXIT
+        trap 'rm -f -- "$probe" "$probe.result" "$probe.bytes" "$probe.error" "$probe.first" "$probe.end" "$probe.ms"' EXIT
         operation_fence=${2:-$(fence)}
         cancelled && fail cancelled
         if [ "$action" = verify ]; then
@@ -641,9 +674,17 @@ case "$action" in
             fi
             echo proxy=verified
         elif [ "$action" = download ]; then
+            download_dir=''
+            if [ -n "${3:-}" ]; then
+                case "$3" in *[!0-9a-f-]*) fail invalid_configuration ;; esac
+                [ "${#3}" -eq 36 ] || fail invalid_configuration
+                download_dir="download-$3"
+                [ -d "$download_dir" ] && [ ! -L "$download_dir" ] || fail invalid_configuration
+            fi
+            download_cancelled && fail cancelled
             cat > "$probe"
-            probe_with_cancellation download_probe || fail "$reason"
-            cancelled && fail cancelled
+            download_probe || fail "$reason"
+            download_cancelled && fail cancelled
             printf 'proxy_speed=%s\n' "$(cat "$probe.ms")"
             echo proxy=downloaded
         else

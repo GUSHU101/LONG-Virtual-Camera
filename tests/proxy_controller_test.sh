@@ -20,6 +20,10 @@ cat > "$root/bin/ip" <<'SH'
 case "$*" in
     '-4 rule show')
         [ "${NETWORK:-}" != unavailable ] || exit 13
+        if [ "${NETWORK:-}" = transient ] && [ ! -e "$FIXTURE/netlink-retried" ]; then
+            : > "$FIXTURE/netlink-retried"
+            exit 13
+        fi
         [ ! -f "$FIXTURE/netlink-failed" ] || exit 13
         [ "${NETWORK:-}" != rule ] || echo '8854: from all lookup main'
         [ ! -f "$FIXTURE/rules4" ] || cat "$FIXTURE/rules4"
@@ -84,6 +88,7 @@ control() { bash "$root/control.sh" "$@"; }
 [[ $(control status) == proxy=stopped ]]
 [[ $(control stop) == proxy=stopped ]]
 [[ $(NETWORK=unavailable control status || true) == proxy=route_unavailable ]]
+[[ $(NETWORK=transient control status) == proxy=stopped ]]
 [[ $(NETWORK=unreadable_firewall control start </dev/null || true) == proxy=conflict_unknown ]]
 [[ $(NETWORK=unreadable_tables control start </dev/null || true) == proxy=conflict_unknown ]]
 [[ $(NETWORK=redirect control start </dev/null || true) == proxy=competing_proxy ]]
@@ -117,6 +122,14 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "tools")) {
         const char *sample = getenv("SPEED_CASE");
         if (sample && !strcmp(argv[argc - 1], "https://speed.cloudflare.com/__down?bytes=8000000")) {
+            if (!strcmp(sample, "stall")) {
+                FILE *flag = fopen("speed-pid", "w");
+                if (!flag) return 1;
+                fprintf(flag, "%ld\n", (long)getpid());
+                fclose(flag);
+                sleep(9);
+                return 1;
+            }
             if (!strcmp(sample, "denied")) {
                 fputs("authentication failed\n", stderr);
                 return 1;
@@ -201,6 +214,32 @@ sha256sum "$root/digest-input" | cut -d ' ' -f 1 > "$root/routes.sha256"
 # Retain no core.pid, as in the reported failure. Ignore any stale PID marker.
 [[ $(NETWORK=ready control status) == proxy=route_unverified ]]
 printf '%s\n' test-session > "$root/session.ready"
+[[ $(NETWORK=ready control status) == proxy=routed ]]
+fence=$(control fence)
+printf 'stale\n' > "$root/start.epoch"
+[[ $(NETWORK=ready control status) == proxy=stop_pending ]]
+printf 'recovery_retrying\n' > "$root/last_recovery"
+[[ $(NETWORK=ready control status) == proxy=recovery_retrying ]]
+rm "$root/start.epoch" "$root/last_recovery"
+ticket=ed7f0a27-a9ff-4f14-b62e-52d52bfea0a5
+mkdir "$root/download-$ticket"
+touch "$root/download-$ticket/cancelled"
+[[ $(printf '{}' | SPEED_CASE=stall control download "$fence" "$ticket" || true) == proxy=cancelled ]]
+[[ ! -e "$root/speed-pid" ]]
+rm "$root/download-$ticket/cancelled"
+printf '{}' | SPEED_CASE=stall control download "$fence" "$ticket" > "$root/speed-result" &
+speed_task=$!
+for ((i = 0; i < 40; i++)); do
+    [[ -s "$root/speed-pid" ]] && break
+    sleep 0.05
+done
+speed_pid=$(cat "$root/speed-pid")
+[[ $(NETWORK=ready control status) == proxy=routed ]]
+touch "$root/download-$ticket/cancelled"
+wait "$speed_task" || true
+[[ $(cat "$root/speed-result") == proxy=cancelled ]]
+! kill -0 "$speed_pid" 2>/dev/null
+[[ $(control fence) == "$fence" ]]
 [[ $(NETWORK=ready control status) == proxy=routed ]]
 printf 'corrupted\n' > "$root/owned.4"
 [[ $(NETWORK=ready control status) == proxy=route_unverified ]]

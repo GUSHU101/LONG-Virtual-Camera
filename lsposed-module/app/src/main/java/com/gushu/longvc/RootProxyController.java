@@ -13,6 +13,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class RootProxyController {
@@ -23,6 +24,7 @@ final class RootProxyController {
         Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null); }
     }
     static final ExecutorService RECOVERY_WORKER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService DOWNLOAD_CANCELLER = Executors.newSingleThreadExecutor();
     private static final String DIR = "/data/cr/proxy";
     private static final String ASSETS = "proxy/arm64-v8a/";
     private static final String SCRIPT = "longvc-proxy.sh";
@@ -40,6 +42,14 @@ final class RootProxyController {
     }
 
     static long submissionGeneration() { return GENERATION.get(); }
+
+    static final class DownloadRequest {
+        private final String id = UUID.randomUUID().toString();
+        private final AtomicBoolean cancelled = new AtomicBoolean();
+
+        boolean isCancelled() { return cancelled.get(); }
+        private String directory() { return DIR + "/download-" + id; }
+    }
 
     String start(ProxyProfile profile, String url, boolean monitor, long generation) throws Exception {
         synchronized (LIFECYCLE) {
@@ -105,26 +115,59 @@ final class RootProxyController {
         }
     }
 
-    Observation download(ProxyProfile profile, long generation) throws Exception {
+    void cancelDownload(DownloadRequest request) {
+        if (!request.cancelled.compareAndSet(false, true)) return;
+        DOWNLOAD_CANCELLER.execute(() -> {
+            String dir = request.directory();
+            try {
+                shell.execute(TRUSTED + " || exit 1; umask 077; if trusted_dir " + dir
+                        + "; then : > " + dir + "/cancelled; fi", 10);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (IOException ignored) {
+                // The root transfer also has its own deadline.
+            }
+        });
+    }
+
+    Observation download(ProxyProfile profile, long generation, DownloadRequest request) throws Exception {
         synchronized (LIFECYCLE) {
-            if (stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
+            if (request.isCancelled() || stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
             String controller = install();
             String fence = readFence();
             if (fence == null) return new Observation("unknown", 0, false);
-            return tryGatewayDns(profile, true, generation, resolver -> {
-                RootShell.Result result = invokeResult(controller, "download " + fence,
-                        profile.config(false, resolver).toString().getBytes(StandardCharsets.UTF_8));
-                String status = resultCode(result);
-                if (!"downloaded".equals(status)) return new Observation(status, 0, false);
-                for (String line : result.output.split("\\R")) {
-                    if (line.matches("proxy_speed=[0-9]{1,5}:[1-9][0-9]{0,4}")) {
-                        String[] times = line.substring("proxy_speed=".length()).split(":");
-                        return new Observation(status, 0, false, new SpeedSample(Long.parseLong(times[0]), Long.parseLong(times[1])));
-                    }
+            String dir = request.directory();
+            if (!shell.execute(TRUSTED + " || exit 1; umask 077; mkdir " + dir, 10).ok()) {
+                return new Observation("unknown", 0, false);
+            }
+            try {
+                return tryGatewayDns(profile, true, generation, resolver -> {
+                    if (request.isCancelled()) return new Observation("cancelled", 0, false);
+                    RootShell.Result result = invokeResult(controller, "download " + fence + " " + request.id,
+                            profile.config(false, resolver).toString().getBytes(StandardCharsets.UTF_8));
+                    return request.isCancelled() ? new Observation("cancelled", 0, false) : downloadResult(result);
+                });
+            } finally {
+                try {
+                    shell.executeStageCleanup(TRUSTED + " || exit 1; if trusted_dir " + dir + "; then rm -f -- "
+                            + dir + "/cancelled; rmdir " + dir + "; fi", 8);
+                } catch (IOException ignored) {
+                    // This directory contains only the optional cancellation marker.
                 }
-                return new Observation("download_invalid", 0, false);
-            });
+            }
         }
+    }
+
+    private static Observation downloadResult(RootShell.Result result) {
+        String status = resultCode(result);
+        if (!"downloaded".equals(status)) return new Observation(status, 0, false);
+        for (String line : result.output.split("\\R")) {
+            if (line.matches("proxy_speed=[0-9]{1,5}:[1-9][0-9]{0,4}")) {
+                String[] times = line.substring("proxy_speed=".length()).split(":");
+                return new Observation(status, 0, false, new SpeedSample(Long.parseLong(times[0]), Long.parseLong(times[1])));
+            }
+        }
+        return new Observation("download_invalid", 0, false);
     }
 
     private Observation tryGatewayDns(ProxyProfile profile, boolean probe, long generation, DnsAttempt attempt) throws Exception {
