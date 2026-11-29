@@ -71,6 +71,15 @@ extern "C"
                                int dst_w, int dst_h, int dst_y_stride, int dst_uv_stride,
                                int dst_uv_swapped, unsigned zoom_q10, int output_full);
 
+  // Transform two tightly packed luma rows and their interleaved VU row
+  // before copying them to the destination. Used for UHD matrix changes.
+  typedef void (*cr_nv21_transform_rows)(uint8_t* y, uint8_t* vu, int width, const void* context);
+  void cr_nv21_blit_transform_zoom(const uint8_t* src, int src_w, int src_h,
+                                   uint8_t* dst_y, uint8_t* dst_chroma, uint8_t* dst_u,
+                                   int dst_w, int dst_h, int dst_y_stride, int dst_uv_stride,
+                                   int dst_uv_swapped, unsigned zoom_q10,
+                                   cr_nv21_transform_rows transform, const void* context);
+
   // Sprint E: Lanczos2 alternative. Same signature as cr_nv21_blit, lives
   // in nv21_blit_lanczos.c. Sharper edges on big up-scales at the cost of
   // CPU time per frame (scalar implementation; NEON SIMD is the obvious
