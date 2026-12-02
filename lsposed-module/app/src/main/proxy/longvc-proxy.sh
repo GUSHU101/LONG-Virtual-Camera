@@ -610,7 +610,7 @@ probe_with_cancellation() {
         # Close inside the subprocess. mksh can otherwise preserve a copy of
         # the descriptor while applying temporary redirections to a group.
         exec 9>&-
-        if "$@"; then echo response; else echo "$reason"; fi
+        if "$@"; then echo response; else echo "${reason:-probe_failed}"; fi
     ) > "$probe.result" &
     probe_pid=$!
     while kill -0 "$probe_pid" 2>/dev/null; do
@@ -964,6 +964,23 @@ case "$action" in
                 initial_policy_status || initial_policy=$?
                 case "$initial_policy" in
                     0)
+                        if [ -n "$router_dns_address" ]; then
+                            start_phase=dns
+                            # Verify the resolver before moving app traffic away from
+                            # the router that issued the existing Fake-IP answers.
+                            if ! probe_with_cancellation router_dns_reply || ! start_router_dns; then
+                                stop_core || fail recovery_unverified
+                                cancelled && fail cancelled
+                                fail router_dns_failed
+                            fi
+                            start_phase=routes
+                            if ! owned_core "$child" || ! read_network || ! route_coverage ||
+                                ! initial_policy_status; then
+                                startup_failure=start_route_timeout
+                                break
+                            fi
+                        fi
+                        if cancelled; then stop_core || fail recovery_unverified; fail cancelled; fi
                         if ! install_policy_rules; then startup_failure=start_policy_failed; break; fi
                         policy_installed=1
                         startup_failure=start_route_timeout
@@ -1008,14 +1025,6 @@ case "$action" in
                 fi
                 if [ "${3:-manual}" = monitor ] && [ -n "$checked_url" ]; then
                     printf '%s\n' "$checked_url" > "$HEALTH_URL" || { stop_core || fail recovery_unverified; fail io; }
-                fi
-                if [ -n "$router_dns_address" ]; then
-                    start_phase=dns
-                    if ! probe_with_cancellation router_dns_reply || ! start_router_dns; then
-                        stop_core || fail recovery_unverified
-                        cancelled && fail cancelled
-                        fail router_dns_failed
-                    fi
                 fi
                 if cancelled; then stop_core || fail recovery_unverified; fail cancelled; fi
                 if ! { printf '%s\n' "$token" > "$READY.tmp" && mv -f -- "$READY.tmp" "$READY"; }; then

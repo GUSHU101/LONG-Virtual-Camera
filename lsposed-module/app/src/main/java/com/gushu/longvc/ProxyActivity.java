@@ -1293,6 +1293,14 @@ public final class ProxyActivity extends Activity {
         if ("forwarded".equals(observation.routerDnsState())) message += "\n" + getString(R.string.proxy_router_dns_forwarded);
         if ("unverified".equals(observation.routerDnsState())) message += "\n" + getString(R.string.proxy_router_dns_unverified);
         if ("network_changed".equals(observation.routerDnsState())) message += "\n" + getString(R.string.proxy_router_dns_network_changed);
+        int applicationStatus = switch (observation.applicationNetworkState()) {
+            case "checking" -> R.string.proxy_application_checking;
+            case "verified" -> R.string.proxy_application_verified;
+            case "dns_failed" -> R.string.proxy_application_dns_failed;
+            case "https_failed" -> R.string.proxy_application_https_failed;
+            default -> 0;
+        };
+        if (applicationStatus != 0) message += "\n" + getString(applicationStatus);
         if (observation.policyLimited()) message += "\n" + getString(R.string.proxy_policy_partial);
         if (observation.healthSeconds() > 0) {
             String time = DateFormat.getTimeFormat(this).format(new Date(observation.healthSeconds() * 1000L));

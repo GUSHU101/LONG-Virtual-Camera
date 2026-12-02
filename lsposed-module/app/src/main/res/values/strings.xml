@@ -316,6 +316,10 @@
     <string name="proxy_router_dns_unverified">路由器 DNS 转发规则异常，网站解析可能失败。可断开并重新连接代理。</string>
     <string name="proxy_router_dns_network_changed">当前网络或 DNS 已变化。重新连接代理后会检查新网络的 DNS。</string>
     <string name="proxy_router_dns_failed">已检测到路由器 Fake-IP，但手机未能建立代理 DNS 路径。系统代理已回滚。</string>
+    <string name="proxy_application_checking">正在通过 Android 应用网络检查 DNS 和 HTTPS。</string>
+    <string name="proxy_application_verified">Android 应用的域名解析和 HTTPS 访问通过。</string>
+    <string name="proxy_application_dns_failed">Android 应用仍无法正常解析域名。</string>
+    <string name="proxy_application_https_failed">Android 应用已获得 DNS 地址，HTTPS 访问未通过。</string>
     <string name="appearance_title">外观与体验</string>
     <string name="theme_setting">主题模式</string>
     <string name="theme_action">切换主题</string>

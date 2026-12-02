@@ -20,6 +20,9 @@ import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -35,6 +38,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+
+import javax.net.ssl.HttpsURLConnection;
 
 final class RootProxyController {
     record SpeedSample(long firstByteMillis, long downloadMillis) {
@@ -75,16 +80,18 @@ final class RootProxyController {
     record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location,
                        StartupBlocker startupBlocker, String blockerDetail, TimezoneStatus timezone,
                        TimezoneStatus locale, boolean regionStatusKnown, String session,
-                       ProxyProfileStore.Saved activeNode, StartFailure startFailure, String routerDnsState) {
+                       ProxyProfileStore.Saved activeNode, StartFailure startFailure, String routerDnsState,
+                       String applicationNetworkState) {
         Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
             this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN, "",
-                    TimezoneStatus.OFF, TimezoneStatus.OFF, false, null, null, null, "");
+                    TimezoneStatus.OFF, TimezoneStatus.OFF, false, null, null, null, "", "");
         }
         Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null, null); }
     }
     static final ExecutorService RECOVERY_WORKER = Executors.newSingleThreadExecutor();
     private static final ExecutorService DOWNLOAD_CANCELLER = Executors.newSingleThreadExecutor();
     private static final ExecutorService NETWORK_DNS = Executors.newSingleThreadExecutor();
+    private static final ExecutorService APP_NETWORK_CHECK = Executors.newSingleThreadExecutor();
     private static final String DIR = "/data/cr/proxy";
     private static final String ASSETS = "proxy/arm64-v8a/";
     private static final String SCRIPT = "longvc-proxy.sh";
@@ -96,12 +103,14 @@ final class RootProxyController {
     private static final Object RECOVERY = new Object();
     private static final AtomicLong GENERATION = new AtomicLong();
     private static volatile boolean stopping;
+    private static volatile ApplicationNetworkCheck applicationNetworkCheck;
     private final Context context;
     private final RootShell shell = new RootShell();
     private Network lastDnsRebindNetwork;
     private long lastDnsRebindAt;
     private record PreparedStart(ProxyDns resolver, String checkedUrl, String code) {}
     private record RouterDns(Network network, List<String> addresses) {}
+    private record ApplicationNetworkCheck(String session, Network network, String code) {}
 
     RootProxyController(Context context) {
         this.context = context.getApplicationContext();
@@ -345,8 +354,65 @@ final class RootProxyController {
         String updated = inspect("router-dns-rebind " + fence + " " + session + " " + targets + " " + networkHandle
                 + " " + routerDnsNetworkId(status), null);
         if (!"router_dns_updated".equals(updated)) return status;
+        requestApplicationNetworkCheck(session, network, generation);
         RootShell.Result verified = inspectResult("status blockers", null);
         return verified.ok() ? verified : status;
+    }
+
+    private void requestApplicationNetworkCheck(String session, Network network, long generation) {
+        ApplicationNetworkCheck check = new ApplicationNetworkCheck(session, network, "checking");
+        applicationNetworkCheck = check;
+        APP_NETWORK_CHECK.execute(() -> {
+            try {
+                if (applicationNetworkCheck != check || stopping || generation != GENERATION.get()) return;
+                String code = probeApplicationNetwork(network, "https://connectivitycheck.gstatic.com/generate_204");
+                if (!"verified".equals(code)) {
+                    code = probeApplicationNetwork(network, "https://example.com/");
+                }
+                ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+                if (manager == null || !network.equals(manager.getActiveNetwork())
+                        || !session.equals(sessionId(inspectResult("status session", null)))
+                        || stopping || generation != GENERATION.get() || applicationNetworkCheck != check) return;
+                applicationNetworkCheck = new ApplicationNetworkCheck(session, network, code);
+                if ("verified".equals(code)) manager.reportNetworkConnectivity(network, true);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (IOException | NoSuchAlgorithmException | SecurityException unavailable) {
+                if (applicationNetworkCheck == check) {
+                    applicationNetworkCheck = new ApplicationNetworkCheck(session, network, "");
+                }
+            }
+        });
+    }
+
+    private static String probeApplicationNetwork(Network network, String address) throws InterruptedException {
+        HttpsURLConnection connection = null;
+        try {
+            URL target = new URL(address);
+            InetAddress[] answers = resolveNetwork(network, target.getHost());
+            if (answers.length == 0) return "dns_failed";
+            for (InetAddress answer : answers) if (benchmarkAddress(answer)) return "dns_failed";
+            connection = (HttpsURLConnection) network.openConnection(target, Proxy.NO_PROXY);
+            connection.setConnectTimeout(4500);
+            connection.setReadTimeout(4500);
+            connection.setUseCaches(false);
+            connection.setInstanceFollowRedirects(false);
+            int response = connection.getResponseCode();
+            return response >= 200 && response < 400 ? "verified" : "https_failed";
+        } catch (UnknownHostException unavailable) {
+            return "dns_failed";
+        } catch (IOException unavailable) {
+            return "https_failed";
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private String applicationNetworkState(String session) {
+        ApplicationNetworkCheck check = applicationNetworkCheck;
+        if (check == null || !check.session().equals(session)) return "";
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        return manager != null && check.network().equals(manager.getActiveNetwork()) ? check.code() : "";
     }
 
     private static boolean routerReturnsFakeAddress(Network network, InetAddress server) {
@@ -484,6 +550,7 @@ final class RootProxyController {
         if (stopping || generation != GENERATION.get()) return "cancelled";
         if (started(code)) {
             if (!expectedSession.equals(session)) return "routed_without_snapshot";
+            if (routerDns != null) requestApplicationNetworkCheck(session, routerDns.network(), generation);
             try {
                 new ProxyProfileStore(context).saveActive(session, node, resolver);
             } catch (Exception failure) {
@@ -584,7 +651,7 @@ final class RootProxyController {
         return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker,
                 blockerDetail(result, blocker), TimezoneStatus.read(result, "proxy_timezone"),
                 TimezoneStatus.read(result, "proxy_locale"), result.ok() && !"unknown".equals(code),
-                session, active, StartFailure.read(result), routerDnsState(result));
+                session, active, StartFailure.read(result), routerDnsState(result), applicationNetworkState(session));
     }
 
     String setTimezoneFollow(boolean enabled) throws Exception {
