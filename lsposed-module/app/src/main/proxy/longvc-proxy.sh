@@ -908,7 +908,10 @@ case "$action" in
         running && fail already_running
         restore_router_dns || fail recovery_unverified
         router_dns_address=${6:-}
-        if [ -n "$router_dns_address" ]; then valid_router_dns "$router_dns_address" || fail invalid_configuration; fi
+        case "$router_dns_address" in
+            ''|none) ;;
+            *) valid_router_dns "$router_dns_address" || fail invalid_configuration ;;
+        esac
         router_dns_network=${7:-}
         if [ -n "$router_dns_network" ]; then
             case "$router_dns_network" in *[!0-9]*) fail invalid_configuration ;; esac
@@ -976,7 +979,8 @@ case "$action" in
                             start_phase=dns
                             # Verify the resolver before moving app traffic away from
                             # the router that issued the existing Fake-IP answers.
-                            if ! probe_with_cancellation router_dns_reply || ! start_router_dns; then
+                            if { [ "$router_dns_address" != none ] && ! probe_with_cancellation router_dns_reply; } ||
+                               ! start_router_dns; then
                                 stop_core || fail recovery_unverified
                                 cancelled && fail cancelled
                                 fail router_dns_failed
@@ -1082,6 +1086,14 @@ case "$action" in
         [ "$recorded_network" = "${6:-}" ] || fail router_dns_unavailable
         if [ "${4:-}" != none ]; then valid_router_dns "${4:-}" || fail invalid_configuration; fi
         competing_proxy || fail router_dns_unavailable
+        if [ "$4" != none ]; then
+            probe=$(mktemp probe.XXXXXX) || fail io
+            trap 'rm -f -- "$probe" "$probe.result"' EXIT
+            probe_with_cancellation router_dns_reply || {
+                cancelled && fail cancelled
+                fail router_dns_rebind_failed
+            }
+        fi
         rebind_router_dns "$4" "$5" || {
             cancelled && fail cancelled
             recover_router_dns_rebind && router_dns_rules add || true

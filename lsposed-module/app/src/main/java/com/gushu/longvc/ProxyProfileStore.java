@@ -97,6 +97,10 @@ final class ProxyProfileStore {
                 resolver.isEmpty() ? null : ProxyDns.valueOf(resolver));
     }
 
+    boolean hasActiveSnapshot() {
+        return storage.contains(ACTIVE);
+    }
+
     synchronized void saveActive(String session, Saved node, ProxyDns resolver) throws Exception {
         write(ACTIVE, new JSONObject().put("session", session).put("node", serialize(node))
                 .put("resolver", resolver.name()));

@@ -214,7 +214,7 @@ public final class ProxyActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        controller = new RootProxyController(this);
+        controller = ((LongVcApplication) getApplication()).proxyController();
         profileStore = new ProxyProfileStore(getApplicationContext());
         LinearLayout layout = vertical();
         buildToolbar(layout);

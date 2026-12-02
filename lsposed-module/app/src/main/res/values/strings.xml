@@ -314,7 +314,7 @@
     <string name="proxy_start_phase_dns">路由器 DNS 修复</string>
     <string name="proxy_router_dns_forwarded">已检测到路由器 Fake-IP，普通 DNS 查询已转由当前代理解析。</string>
     <string name="proxy_router_dns_unverified">路由器 DNS 转发规则异常，网站解析可能失败。可断开并重新连接代理。</string>
-    <string name="proxy_router_dns_network_changed">当前网络或 DNS 已变化。重新连接代理后会检查新网络的 DNS。</string>
+    <string name="proxy_router_dns_network_changed">当前网络或 DNS 已变化。若提示持续存在，请重新连接代理。</string>
     <string name="proxy_router_dns_failed">已检测到路由器 Fake-IP，但手机未能建立代理 DNS 路径。系统代理已回滚。</string>
     <string name="proxy_application_checking">正在通过 Android 应用网络检查 DNS 和 HTTPS。</string>
     <string name="proxy_application_verified">Android 应用的域名解析和 HTTPS 访问通过。</string>

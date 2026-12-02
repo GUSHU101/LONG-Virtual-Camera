@@ -40,6 +40,8 @@ public final class LongVcApplication extends Application
             new RootOperations(ROOT_OPERATIONS, EMERGENCY_OPERATIONS),
             new Handler(Looper.getMainLooper())::post);
     private static volatile XposedService service;
+    private RootProxyController proxyController;
+    private ProxyNetworkMonitor proxyNetworkMonitor;
 
     static void addServiceStateListener(ServiceStateListener listener, boolean notifyImmediately) {
         LISTENERS.add(listener);
@@ -54,9 +56,20 @@ public final class LongVcApplication extends Application
         return studioOperations;
     }
 
+    RootProxyController proxyController() {
+        return proxyController;
+    }
+
+    void proxySessionChanged() {
+        proxyNetworkMonitor.sessionChanged();
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        proxyController = new RootProxyController(this);
+        proxyNetworkMonitor = new ProxyNetworkMonitor(this, proxyController);
+        proxySessionChanged();
         XposedServiceHelper.registerListener(this);
     }
 

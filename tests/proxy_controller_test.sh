@@ -161,6 +161,13 @@ control() { bash "$root/control.sh" "$@"; }
     ! valid_router_dns 192.168.1.1,192.168.1.1
     ! valid_router_dns 192.168.1.1,192.168.1.2,192.168.1.3,192.168.1.4
     valid_router_dns "$router_dns_address"
+    (
+        router_dns_address=none
+        start_router_dns
+        [[ $(cat "$ROUTER_DNS") == none && $(cat "$ROUTER_DNS_REBIND") == "$token" ]]
+        ! compgen -G 'router-rule.*' >/dev/null
+        restore_router_dns
+    )
     if FAIL_ROUTER_TCP=1 start_router_dns; then exit 1; fi
     [[ -f "$ROUTER_DNS" && -f router-rule.192.168.1.1.udp && ! -f router-rule.192.168.1.1.tcp ]]
     restore_router_dns
