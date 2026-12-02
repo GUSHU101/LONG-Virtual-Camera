@@ -14,8 +14,11 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -24,6 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -226,15 +230,65 @@ final class RootProxyController {
         LinkProperties links = network == null ? null : manager.getLinkProperties(network);
         if (links == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
                 && links.getPrivateDnsServerName() != null)) return null;
-        String address = links.getDnsServers().stream()
-                .filter(server -> server instanceof Inet4Address && server.isSiteLocalAddress())
-                .map(InetAddress::getHostAddress).findFirst().orElse(null);
-        if (address == null) return null;
-        if (alreadyForwarded) return new RouterDns(network, address);
-        for (InetAddress result : resolveNetwork(network, "example.com")) {
-            if (benchmarkAddress(result)) return new RouterDns(network, address);
+        int checked = 0;
+        for (InetAddress server : links.getDnsServers()) {
+            if (server instanceof Inet4Address && server.isSiteLocalAddress()) {
+                if (alreadyForwarded || routerReturnsFakeAddress(network, server)) {
+                    return new RouterDns(network, server.getHostAddress());
+                }
+                if (++checked == 3) break;
+            }
         }
         return null;
+    }
+
+    private static boolean routerReturnsFakeAddress(Network network, InetAddress server) {
+        // Ask the selected resolver directly, since Android can cache the last
+        // real answer after a successful proxy session has already stopped.
+        byte[] request = {0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+                7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1};
+        int transaction = ThreadLocalRandom.current().nextInt(65536);
+        request[0] = (byte) (transaction >> 8);
+        request[1] = (byte) transaction;
+        try (DatagramSocket socket = new DatagramSocket()) {
+            network.bindSocket(socket);
+            socket.connect(new InetSocketAddress(server, 53));
+            socket.setSoTimeout(1500);
+            socket.send(new DatagramPacket(request, request.length));
+            byte[] response = new byte[1232];
+            DatagramPacket packet = new DatagramPacket(response, response.length);
+            socket.receive(packet);
+            return fakeDnsAnswer(request, response, packet.getLength());
+        } catch (IOException unavailable) {
+            return false;
+        }
+    }
+
+    private static boolean fakeDnsAnswer(byte[] query, byte[] response, int length) {
+        if (length < query.length || response[0] != query[0] || response[1] != query[1]
+                || (response[2] & 0x82) != 0x80 || (response[3] & 15) != 0
+                || response[4] != 0 || response[5] != 1) return false;
+        for (int i = 12; i < query.length; i++) if (response[i] != query[i]) return false;
+        int answers = (response[6] & 255) * 256 + (response[7] & 255);
+        int next = query.length;
+        for (int i = 0; i < answers; i++) {
+            while (next < length) {
+                int label = response[next++] & 255;
+                if (label == 0) break;
+                if ((label & 0xc0) == 0xc0) { next++; break; }
+                if (label > 63) return false;
+                next += label;
+            }
+            if (next + 10 > length) return false;
+            int dataLength = (response[next + 8] & 255) * 256 + (response[next + 9] & 255);
+            int data = next + 10;
+            if (data + dataLength > length) return false;
+            if (response[next] == 0 && response[next + 1] == 1 && response[next + 2] == 0
+                    && response[next + 3] == 1 && dataLength == 4 && (response[data] & 255) == 198
+                    && (response[data + 1] & 254) == 18) return true;
+            next = data + dataLength;
+        }
+        return false;
     }
 
     private static boolean benchmarkAddress(InetAddress ip) {
