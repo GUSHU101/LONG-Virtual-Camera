@@ -77,6 +77,11 @@ final class ProxyProfile {
     }
 
     JSONObject config(boolean system, ProxyDns resolver) throws JSONException {
+        return config(system, resolver, false, new JSONArray());
+    }
+
+    JSONObject config(boolean system, ProxyDns resolver, boolean routerDnsRepair, JSONArray gatewayAddresses)
+            throws JSONException {
         JSONObject upstream = new JSONObject().put("type", protocol.outbound).put("tag", "upstream")
                 .put("server", server).put("server_port", port);
         if (protocol.tls) {
@@ -98,6 +103,10 @@ final class ProxyProfile {
                     .put("server", resolver.address).put("path", "/dns-query").put("connect_timeout", "4s")
                     .put("tls", new JSONObject().put("enabled", true).put("server_name", resolver.tlsName)));
             upstream.put("domain_resolver", "gateway-dns");
+        } else if (routerDnsRepair && gatewayAddresses.length() > 0) {
+            dnsServers.put(new JSONObject().put("type", "hosts").put("tag", "gateway-dns")
+                    .put("predefined", new JSONObject().put(server, gatewayAddresses)));
+            upstream.put("domain_resolver", "gateway-dns");
         }
         JSONObject route = new JSONObject().put("final", "upstream")
                 .put("auto_detect_interface", true).put("default_domain_resolver", "bootstrap");
@@ -108,8 +117,11 @@ final class ProxyProfile {
             dnsServers.put(new JSONObject().put("type", "https").put("tag", "tunnel-dns")
                     .put("server", "1.1.1.1").put("detour", "upstream"));
             outbounds.put(new JSONObject().put("type", "direct").put("tag", "lan"));
-            JSONArray rules = new JSONArray()
-                    .put(new JSONObject().put("port", 53).put("action", "hijack-dns"))
+            JSONArray rules = new JSONArray();
+            if (routerDnsRepair) {
+                rules.put(new JSONObject().put("inbound", "router-dns").put("action", "hijack-dns"));
+            }
+            rules.put(new JSONObject().put("port", 53).put("action", "hijack-dns"))
                     .put(new JSONObject().put("ip_is_private", true).put("outbound", "lan"));
             if (protocol == Protocol.HTTP || protocol == Protocol.HTTPS) {
                 rules.put(new JSONObject().put("network", "udp").put("action", "reject"));
@@ -128,6 +140,10 @@ final class ProxyProfile {
                             .put("fc00::/7").put("fe80::/10").put("ff00::/8"))
                     .put("mtu", 1400).put("auto_route", false)
                     .put("iproute2_table_index", 39761)));
+            if (routerDnsRepair) {
+                config.getJSONArray("inbounds").put(new JSONObject().put("type", "direct")
+                        .put("tag", "router-dns").put("listen", "127.0.0.1").put("listen_port", 15353));
+            }
         }
         return config.put("dns", new JSONObject().put("servers", dnsServers)
                 .put("final", system ? "tunnel-dns" : "bootstrap"));

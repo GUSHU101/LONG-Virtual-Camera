@@ -963,6 +963,7 @@ public final class ProxyActivity extends Activity {
             case "config" -> R.string.proxy_start_phase_config;
             case "upstream" -> R.string.proxy_start_phase_upstream;
             case "tun" -> R.string.proxy_start_phase_tun;
+            case "dns" -> R.string.proxy_start_phase_dns;
             default -> R.string.proxy_start_phase_routes;
         };
         String time = DateFormat.getTimeFormat(this).format(new Date(failure.epochSeconds() * 1000));
@@ -1289,6 +1290,8 @@ public final class ProxyActivity extends Activity {
 
     private void showResult(TextView target, RootProxyController.Observation observation, long elapsed) {
         String message = operationMessage(observation, elapsed);
+        if ("forwarded".equals(observation.routerDnsState())) message += "\n" + getString(R.string.proxy_router_dns_forwarded);
+        if ("unverified".equals(observation.routerDnsState())) message += "\n" + getString(R.string.proxy_router_dns_unverified);
         if (observation.policyLimited()) message += "\n" + getString(R.string.proxy_policy_partial);
         if (observation.healthSeconds() > 0) {
             String time = DateFormat.getTimeFormat(this).format(new Date(observation.healthSeconds() * 1000L));
@@ -1395,6 +1398,7 @@ public final class ProxyActivity extends Activity {
             case "tls_failed" -> R.string.proxy_tls_failed;
             case "dns_failed" -> R.string.proxy_dns_failed;
             case "tun_probe_failed" -> R.string.proxy_tun_probe_failed;
+            case "router_dns_failed" -> R.string.proxy_router_dns_failed;
             case "start_failed" -> R.string.proxy_start_failed;
             case "start_device_timeout" -> R.string.proxy_start_device_timeout;
             case "start_aux_timeout" -> R.string.proxy_start_aux_timeout;

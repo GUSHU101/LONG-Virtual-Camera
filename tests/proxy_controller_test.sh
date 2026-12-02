@@ -115,9 +115,44 @@ cat > "$root/bin/nft" <<'SH'
 [ -z "${NFT_RULES:-}" ] || printf '%s\n' "$NFT_RULES"
 SH
 chmod +x "$root/bin/iptables-save" "$root/bin/ip6tables-save" "$root/bin/nft"
+cat > "$root/bin/iptables" <<'SH'
+#!/bin/sh
+action=$5
+case "$action" in
+    -S) exit 0 ;;
+    -I) shift 6; [ "$1" = 1 ] || exit 2; shift ;;
+    -C|-D) shift 6 ;;
+    *) exit 2 ;;
+esac
+[ "$1" = -p ] && [ "$3" = -d ] && [ "$4" = 192.168.1.1 ] || exit 2
+rule="$FIXTURE/router-rule.$2"
+case "$action" in
+    -I) [ "${FAIL_ROUTER_TCP:-}:$2" != 1:tcp ] || exit 2; : > "$rule" ;;
+    -C) [ -f "$rule" ] ;;
+    -D) rm -f "$rule" ;;
+esac
+SH
+chmod +x "$root/bin/iptables"
 bash -n "$launcher"
 export FIXTURE="$root"
 control() { bash "$root/control.sh" "$@"; }
+
+(
+    source <(sed '/^action=/,$d' "$root/control.sh")
+    router_dns_address=192.168.1.1
+    operation_fence=$(fence)
+    ! valid_router_dns 192.168.999.1
+    ! valid_router_dns 1.1.1.1
+    valid_router_dns "$router_dns_address"
+    if FAIL_ROUTER_TCP=1 start_router_dns; then exit 1; fi
+    [[ -f "$ROUTER_DNS" && -f router-rule.udp && ! -f router-rule.tcp ]]
+    restore_router_dns
+    [[ ! -e "$ROUTER_DNS" && ! -e router-rule.udp ]]
+    start_router_dns
+    [[ -f router-rule.udp && -f router-rule.tcp ]]
+    restore_router_dns
+    [[ ! -e "$ROUTER_DNS" && ! -e router-rule.udp && ! -e router-rule.tcp ]]
+)
 
 initial_policy_snapshot() (
     source <(sed '/^action=/,$d' "$root/control.sh")

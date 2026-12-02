@@ -16,6 +16,7 @@ FENCE=stop.epoch
 HEALTH_URL=health.url
 HEALTH=health.state
 START_FAILURE=start.failure
+ROUTER_DNS=router-dns.ip
 start_phase=''
 DEFAULT_CHECK_URL=https://www.google.com/generate_204
 BACKUP_CHECK_URL=https://1.1.1.1/cdn-cgi/trace
@@ -295,6 +296,72 @@ EOF
     fi
 }
 
+valid_router_dns() {
+    printf '%s\n' "$1" | awk -F. '
+        NF!=4 {exit 1}
+        { for (i=1;i<=4;i++) if ($i !~ /^[0-9]+$/ || length($i)>3 || $i+0>255) exit 1
+          if ($1==10 || ($1==172 && $2>=16 && $2<=31) || ($1==192 && $2==168)) valid=1 }
+        END { if (!valid) exit 1 }
+    '
+}
+
+router_dns_rule() (
+    if [ "$1" = -I ]; then
+        operation=$1
+        shift
+        set -- "$operation" OUTPUT 1 "$@"
+    else
+        operation=$1
+        shift
+        set -- "$operation" OUTPUT "$@"
+    fi
+    timeout -k 0.2 3 iptables -w 2 -t nat "$@" --dport 53 -m comment --comment longvc-router-dns-v1 \
+        -j DNAT --to-destination 127.0.0.1:15353 >/dev/null 2>&1
+)
+
+router_dns_ready() {
+    IFS= read -r dns_live_address < "$ROUTER_DNS" && valid_router_dns "$dns_live_address" &&
+        router_dns_rule -C -p udp -d "$dns_live_address" &&
+        router_dns_rule -C -p tcp -d "$dns_live_address"
+}
+
+restore_router_dns() {
+    [ -f "$ROUTER_DNS" ] || return 0
+    IFS= read -r dns_restore_address < "$ROUTER_DNS" && valid_router_dns "$dns_restore_address" || return 1
+    timeout -k 0.2 3 iptables -w 2 -t nat -S OUTPUT >/dev/null 2>&1 || return 1
+    for dns_restore_transport in udp tcp; do
+        if router_dns_rule -C -p "$dns_restore_transport" -d "$dns_restore_address"; then
+            router_dns_rule -D -p "$dns_restore_transport" -d "$dns_restore_address" || return 1
+            if router_dns_rule -C -p "$dns_restore_transport" -d "$dns_restore_address"; then return 1; fi
+        elif [ "$?" -ne 1 ]; then return 1
+        fi
+    done
+    rm -f -- "$ROUTER_DNS"
+}
+
+router_dns_reply() {
+    # A complete DNS-over-TCP A query for example.com sent to the local listener.
+    { printf '\000\035\070\021\001\000\000\001\000\000\000\000\000\000\007example\003com\000\000\001\000\001'; sleep 8; } |
+        timeout -k 0.2 9 toybox nc -W 8 -w 1 127.0.0.1 15353 |
+        od -An -v -t u1 | awk '
+            { for (i=1;i<=NF;i++) b[++n]=$i }
+            END { exit !(n>=14 && n==b[1]*256+b[2]+2 && b[3]==56 && b[4]==17 &&
+                         b[5]>=128 && b[6]%16==0 && b[9]+b[10]>0) }
+        '
+}
+
+start_router_dns() {
+    timeout -k 0.2 3 iptables -w 2 -t nat -S OUTPUT >/dev/null 2>&1 || return 1
+    # Record the target before installing either rule so recovery can handle a partial install.
+    printf '%s\n' "$router_dns_address" > "$ROUTER_DNS.tmp" &&
+        mv -f -- "$ROUTER_DNS.tmp" "$ROUTER_DNS" || return 1
+    for dns_transport in udp tcp; do
+        cancelled && return 1
+        router_dns_rule -I -p "$dns_transport" -d "$router_dns_address" &&
+            router_dns_rule -C -p "$dns_transport" -d "$router_dns_address" || return 1
+    done
+}
+
 restore_routes() {
     read_network || return 1
     # A nonpersistent TUN and its routes disappear when the last owning FD closes.
@@ -309,6 +376,8 @@ restore_routes() {
 }
 
 stop_core() {
+    # Keep the local resolver alive if its redirection cannot be undone yet.
+    restore_router_dns || return 1
     if running; then
         # Legacy auto-route cores remove an entire priority range on TERM.
         if ! current_session && read_network && has_link; then
@@ -722,6 +791,9 @@ fi
 case "$action" in
     status)
         timezone_status
+        if [ -f "$ROUTER_DNS" ] && current_session && [ "$(cat "$READY" 2>/dev/null)" = "$session" ]; then
+            if router_dns_ready; then echo proxy_router_dns=forwarded; else echo proxy_router_dns=unverified; fi
+        fi
         if [ "${2:-}" = blockers ] && [ -f "$START_FAILURE" ] &&
             IFS=' ' read -r failure_phase failure_code failure_time failure_extra < "$START_FAILURE" &&
             [ -z "$failure_extra" ]; then
@@ -746,7 +818,7 @@ case "$action" in
             read_network_snapshot || fail route_unavailable
             recovery=$(cat last_recovery 2>/dev/null || true)
             case "$recovery" in recovery_retrying|recovery_unverified|crash_recovered) echo "proxy=$recovery"; exit 0 ;; esac
-            if has_routes || current_session; then
+            if has_routes || current_session || [ -f "$ROUTER_DNS" ]; then
                 echo proxy=residue
             else
                 if [ "${2:-}" = blockers ]; then
@@ -763,6 +835,9 @@ case "$action" in
         operation_fence=${2:-$(fence)}
         cancelled && fail cancelled
         running && fail already_running
+        restore_router_dns || fail recovery_unverified
+        router_dns_address=${6:-}
+        if [ -n "$router_dns_address" ]; then valid_router_dns "$router_dns_address" || fail invalid_configuration; fi
         [ -c /dev/tun ] && command -v ip >/dev/null || fail unsupported
         read_network_snapshot || fail route_unavailable
         cancelled && fail cancelled
@@ -866,6 +941,15 @@ case "$action" in
                 if [ "${3:-manual}" = monitor ] && [ -n "$checked_url" ]; then
                     printf '%s\n' "$checked_url" > "$HEALTH_URL" || { stop_core || fail recovery_unverified; fail io; }
                 fi
+                if [ -n "$router_dns_address" ]; then
+                    start_phase=dns
+                    if ! probe_with_cancellation router_dns_reply || ! start_router_dns; then
+                        stop_core || fail recovery_unverified
+                        cancelled && fail cancelled
+                        fail router_dns_failed
+                    fi
+                fi
+                if cancelled; then stop_core || fail recovery_unverified; fail cancelled; fi
                 if ! { printf '%s\n' "$token" > "$READY.tmp" && mv -f -- "$READY.tmp" "$READY"; }; then
                     stop_core || fail recovery_unverified
                     fail io

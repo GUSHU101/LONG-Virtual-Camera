@@ -126,7 +126,7 @@
     <string name="event_operation_completed">已完成 · %1$s</string>
     <string name="settings_title">系统设置</string>
     <string name="proxy_title">Root 透明代理</string>
-    <string name="proxy_intro">局域网及本地解析器按系统路由访问。进入 TUN 的 53 端口 DNS 请求经代理使用 HTTPS 解析。代理服务器域名使用本地引导解析。Android 私人 DNS 按其系统设置工作。</string>
+    <string name="proxy_intro">局域网流量按系统路由访问。检测到路由器 DNS 返回 Fake-IP 时，发往该 IPv4 DNS 的普通查询会经过代理使用 HTTPS 解析。Android 私人 DNS 按其系统设置工作。</string>
     <string name="proxy_protocol">协议</string>
     <string-array name="proxy_protocols">
         <item>SOCKS5</item>
@@ -311,6 +311,10 @@
     <string name="proxy_start_phase_upstream">上游连通检查</string>
     <string name="proxy_start_phase_routes">TUN 路由</string>
     <string name="proxy_start_phase_tun">TUN 连通检查</string>
+    <string name="proxy_start_phase_dns">路由器 DNS 修复</string>
+    <string name="proxy_router_dns_forwarded">已检测到路由器 Fake-IP，普通 DNS 查询已转由当前代理解析。</string>
+    <string name="proxy_router_dns_unverified">路由器 DNS 转发规则异常，网站解析可能失败。可断开并重新连接代理。</string>
+    <string name="proxy_router_dns_failed">已检测到路由器 Fake-IP，但手机未能建立代理 DNS 路径。系统代理已回滚。</string>
     <string name="appearance_title">外观与体验</string>
     <string name="theme_setting">主题模式</string>
     <string name="theme_action">切换主题</string>

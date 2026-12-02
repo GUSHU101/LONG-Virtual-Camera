@@ -1,7 +1,12 @@
 package com.gushu.longvc;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.os.Build;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 
 import java.io.ByteArrayInputStream;
@@ -9,12 +14,18 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -26,7 +37,7 @@ final class RootProxyController {
     record StartFailure(String phase, String code, long epochSeconds) {
         static StartFailure read(RootShell.Result result) {
             for (String line : result.output.split("\\R")) {
-                if (line.matches("proxy_start_failure=(config|upstream|routes|tun) [a-z_]{1,40} [0-9]{1,12}")) {
+                if (line.matches("proxy_start_failure=(config|upstream|routes|tun|dns) [a-z_]{1,40} [0-9]{1,12}")) {
                     String[] values = line.substring("proxy_start_failure=".length()).split(" ");
                     return new StartFailure(values[0], values[1], Long.parseLong(values[2]));
                 }
@@ -57,15 +68,16 @@ final class RootProxyController {
     record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location,
                        StartupBlocker startupBlocker, String blockerDetail, TimezoneStatus timezone,
                        TimezoneStatus locale, boolean regionStatusKnown, String session,
-                       ProxyProfileStore.Saved activeNode, StartFailure startFailure) {
+                       ProxyProfileStore.Saved activeNode, StartFailure startFailure, String routerDnsState) {
         Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
             this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN, "",
-                    TimezoneStatus.OFF, TimezoneStatus.OFF, false, null, null, null);
+                    TimezoneStatus.OFF, TimezoneStatus.OFF, false, null, null, null, "");
         }
         Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null, null); }
     }
     static final ExecutorService RECOVERY_WORKER = Executors.newSingleThreadExecutor();
     private static final ExecutorService DOWNLOAD_CANCELLER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService NETWORK_DNS = Executors.newSingleThreadExecutor();
     private static final String DIR = "/data/cr/proxy";
     private static final String ASSETS = "proxy/arm64-v8a/";
     private static final String SCRIPT = "longvc-proxy.sh";
@@ -80,6 +92,7 @@ final class RootProxyController {
     private final Context context;
     private final RootShell shell = new RootShell();
     private record PreparedStart(ProxyDns resolver, String checkedUrl, String code) {}
+    private record RouterDns(Network network, String address) {}
 
     RootProxyController(Context context) {
         this.context = context.getApplicationContext();
@@ -116,7 +129,9 @@ final class RootProxyController {
 
     String start(ProxyProfile profile, String url, boolean monitor, long generation) throws Exception {
         synchronized (LIFECYCLE) {
-            String result = startNode(new ProxyProfileStore.Saved(profile, url, monitor), generation, null, null, null);
+            if (stopping || generation != GENERATION.get()) return "cancelled";
+            String result = startNode(new ProxyProfileStore.Saved(profile, url, monitor), generation, null, null, null,
+                    detectRouterDns(false));
             if (("timeout".equals(result) || "unknown".equals(result)) && generation == GENERATION.get()) {
                 return switch (stop()) {
                     case "stopped" -> "start_recovered";
@@ -145,6 +160,8 @@ final class RootProxyController {
             if (previous == null || !session.equals(previous.session())) return "switch_unavailable";
             String fence = readFence();
             if (fence == null) return "switch_unavailable";
+            RouterDns routerDns = detectRouterDns(current.hasLine("proxy_router_dns=forwarded")
+                    || current.hasLine("proxy_router_dns=unverified"));
             PreparedStart prepared = null;
             if (!candidate.url().isEmpty()) {
                 prepared = prepareSwitch(candidate, fence, generation, request);
@@ -164,7 +181,7 @@ final class RootProxyController {
 
             String result;
             try {
-                result = startNode(candidate, generation, fence, prepared, null);
+                result = startNode(candidate, generation, fence, prepared, null, routerDns);
             } catch (InterruptedException interrupted) {
                 throw interrupted;
             } catch (Exception failure) {
@@ -176,7 +193,7 @@ final class RootProxyController {
                 RootShell.Result observed = inspectResult("status session", null);
                 if (!"stopped".equals(resultCode(observed))) return "recovery_unverified";
             }
-            String restored = startNode(previous.node(), generation, fence, null, previous.resolver());
+            String restored = startNode(previous.node(), generation, fence, null, previous.resolver(), routerDns);
             if ("cancelled".equals(restored)) return restored;
             return started(restored) ? "switch_restored" : "switch_restore_failed";
         }
@@ -202,31 +219,77 @@ final class RootProxyController {
         return new PreparedStart(null, "", code);
     }
 
+    private RouterDns detectRouterDns(boolean alreadyForwarded) throws InterruptedException {
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        if (manager == null) return null;
+        Network network = manager.getActiveNetwork();
+        LinkProperties links = network == null ? null : manager.getLinkProperties(network);
+        if (links == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                && links.getPrivateDnsServerName() != null)) return null;
+        String address = links.getDnsServers().stream()
+                .filter(server -> server instanceof Inet4Address && server.isSiteLocalAddress())
+                .map(InetAddress::getHostAddress).findFirst().orElse(null);
+        if (address == null) return null;
+        if (alreadyForwarded) return new RouterDns(network, address);
+        for (InetAddress result : resolveNetwork(network, "example.com")) {
+            if (benchmarkAddress(result)) return new RouterDns(network, address);
+        }
+        return null;
+    }
+
+    private static boolean benchmarkAddress(InetAddress ip) {
+        byte[] value = ip.getAddress();
+        return value.length == 4 && (value[0] & 255) == 198 && (value[1] & 254) == 18;
+    }
+
+    private static InetAddress[] resolveNetwork(Network network, String hostname) throws InterruptedException {
+        Future<InetAddress[]> lookup = NETWORK_DNS.submit(() -> network.getAllByName(hostname));
+        try {
+            return lookup.get(3500, TimeUnit.MILLISECONDS);
+        } catch (ExecutionException | TimeoutException unavailable) {
+            return new InetAddress[0];
+        } finally {
+            lookup.cancel(true);
+        }
+    }
+
     private String startNode(ProxyProfileStore.Saved node, long generation, String originalFence,
-                             PreparedStart prepared, ProxyDns preferred) throws Exception {
+                             PreparedStart prepared, ProxyDns preferred, RouterDns routerDns) throws Exception {
         if (stopping || generation != GENERATION.get()) return "cancelled";
         String controller = install();
         String fence = originalFence == null ? readFence() : originalFence;
         if (fence == null) return "unknown";
         ProxyProfile profile = node.profile();
         if (prepared != null) {
-            return startWithResolver(node, generation, controller, fence, prepared.resolver(), prepared);
+            return startWithResolver(node, generation, controller, fence, prepared.resolver(), prepared, routerDns);
         }
-        return tryGatewayDns(gatewayResolvers(profile, !node.url().isEmpty(), preferred), generation,
-                resolver -> new Observation(startWithResolver(node, generation, controller, fence, resolver, null),
+        return tryGatewayDns(gatewayResolvers(profile, !node.url().isEmpty() || routerDns != null, preferred), generation,
+                resolver -> new Observation(startWithResolver(node, generation, controller, fence, resolver, null, routerDns),
                         0, false)).code();
     }
 
     private String startWithResolver(ProxyProfileStore.Saved node, long generation, String controller,
-                                     String fence, ProxyDns resolver, PreparedStart prepared) throws Exception {
+                                     String fence, ProxyDns resolver, PreparedStart prepared, RouterDns routerDns) throws Exception {
         if (stopping || generation != GENERATION.get()) return "cancelled";
         ProxyProfile profile = node.profile();
         String url = prepared == null ? node.url() : prepared.checkedUrl();
         String upstream = prepared != null || url.isEmpty() ? "" : profile.config(false, resolver).toString();
-        byte[] config = (url + "\n" + upstream + "\n" + profile.config(true, resolver)).getBytes(StandardCharsets.UTF_8);
+        JSONArray gatewayAddresses = new JSONArray();
+        if (routerDns != null && resolver.address.isEmpty() && profile.usesGatewayHostname()) {
+            for (InetAddress address : resolveNetwork(routerDns.network(), profile.server())) {
+                if (!benchmarkAddress(address) && address.getHostAddress().indexOf('%') < 0) {
+                    gatewayAddresses.put(address.getHostAddress());
+                }
+            }
+            if (gatewayAddresses.length() == 0) return "dns_failed";
+        }
+        byte[] config = (url + "\n" + upstream + "\n" + profile.config(true, resolver, routerDns != null,
+                gatewayAddresses)).getBytes(StandardCharsets.UTF_8);
+        if (stopping || generation != GENERATION.get()) return "cancelled";
         String expectedSession = UUID.randomUUID().toString();
         RootShell.Result response = invokeResult(controller, "start " + fence + (node.monitor() ? " monitor" : " manual")
-                + (prepared == null ? " normal " : " prechecked ") + expectedSession, config);
+                + (prepared == null ? " normal " : " prechecked ") + expectedSession
+                + (routerDns == null ? "" : " " + routerDns.address()), config);
         String code = resultCode(response);
         if (stopping || generation != GENERATION.get()) return "cancelled";
         String session = sessionId(response);
@@ -335,7 +398,9 @@ final class RootProxyController {
         return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker,
                 blockerDetail(result, blocker), TimezoneStatus.read(result, "proxy_timezone"),
                 TimezoneStatus.read(result, "proxy_locale"), result.ok() && !"unknown".equals(code),
-                session, active, StartFailure.read(result));
+                session, active, StartFailure.read(result),
+                result.hasLine("proxy_router_dns=forwarded") ? "forwarded"
+                        : result.hasLine("proxy_router_dns=unverified") ? "unverified" : "");
     }
 
     String setTimezoneFollow(boolean enabled) throws Exception {
@@ -561,7 +626,7 @@ final class RootProxyController {
                     : action.startsWith("switch-stop ") ? 44 : action.startsWith("location ") ? 26 : 20);
         }
         int seconds = 24;
-        if (action.startsWith("start ")) seconds = action.contains(" prechecked ") ? 60 : 82;
+        if (action.startsWith("start ")) seconds = action.contains(" prechecked ") ? 72 : 96;
         else if (action.startsWith("verify ") || action.endsWith(" startup")) seconds = 34;
         else if (action.startsWith("download ")) seconds = 28;
         return shell.stream(command, new ByteArrayInputStream(input), seconds);
