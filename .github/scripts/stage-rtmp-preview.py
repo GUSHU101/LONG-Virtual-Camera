@@ -15,11 +15,10 @@ PROJECT = "LibRtmp-Client-for-Android"
 REPO = f"https://github.com/ant-media/{PROJECT}"
 SOURCE = f"https://codeload.github.com/ant-media/{PROJECT}/zip/{COMMIT}"
 DIGEST = "2dc71ded3ac2eceeab74625471095abe4afe4f335236a3edd0465bb1cdc94552"
-NATIVE_FILES = ("librtmp-jni.c", "flvmuxer/xiecc_rtmp.c", "librtmp/amf.c", "librtmp/hashswf.c",
-                "librtmp/log.c", "librtmp/parseurl.c", "librtmp/rtmp.c")
+NATIVE_FILES = ("amf.c", "hashswf.c", "log.c", "parseurl.c", "rtmp.c")
 
 
-def stage(sdk: Path, cache: Path, work: Path, output: Path) -> None:
+def stage(sdk: Path, cache: Path, work: Path, output: Path, bridge: Path) -> None:
     name = f"{PROJECT}-{COMMIT}/"
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / f"{COMMIT}.zip"
@@ -38,24 +37,23 @@ def stage(sdk: Path, cache: Path, work: Path, output: Path) -> None:
     if sha256(archive.read_bytes()).hexdigest() != DIGEST:
         raise ValueError("Cached RTMP client source hash mismatch")
 
-    src = "rtmp-client/src/main/"
+    src = name + "rtmp-client/src/main/cpp/librtmp/"
+    native = work / "librtmp"
+    native.mkdir(parents=True, exist_ok=True)
     with ZipFile(archive) as bundle:
         for entry in bundle.namelist():
-            if entry.startswith(name + src + "cpp/") and not entry.endswith("/"):
-                target = work / entry.removeprefix(name + src)
-            elif entry == name + src + "java/io/antmedia/rtmp_client/RtmpClient.java":
-                target = output / entry.removeprefix(name + src)
-            else:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(bundle.read(entry))
+            if entry.startswith(src) and not entry.endswith("/"):
+                target = native / entry.removeprefix(src)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(bundle.read(entry))
         licenses = output / "assets" / "licenses" / "rtmp-preview"
         licenses.mkdir(parents=True, exist_ok=True)
         (licenses / "Apache-2.0.txt").write_bytes(bundle.read(name + "LICENSE"))
-        (licenses / "librtmp-LGPL-2.1.txt").write_bytes(bundle.read(name + src + "cpp/librtmp/COPYING"))
+        (licenses / "librtmp-LGPL-2.1.txt").write_bytes(bundle.read(src + "COPYING"))
         (licenses / "SOURCE.txt").write_text(
             f"Ant Media RTMP client and librtmp: {REPO}/tree/{COMMIT}\n"
             f"Source archive: {SOURCE}\n"
+            "RTMP bridge and SIGPIPE suppression patch are in the LONG Virtual Camera source tree.\n"
             "AndroidX Media3 1.11.1 (Android Open Source Project, Apache-2.0):\n"
             "https://github.com/androidx/media/tree/1.11.1\n",
             encoding="utf-8",
@@ -71,15 +69,21 @@ def stage(sdk: Path, cache: Path, work: Path, output: Path) -> None:
     host = next((item for item in prebuilt.iterdir() if item.is_dir()
                  and (item / "bin" / ("clang.exe" if os.name == "nt" else "clang")).is_file()))
     compiler = host / "bin" / ("clang.exe" if os.name == "nt" else "clang")
-    native = work / "cpp"
+    # Cancelling the Java socket can race a librtmp send on its duplicate.
+    rtmp = native / "rtmp.c"
+    code = rtmp.read_text(encoding="utf-8")
+    blocking_send = "send(sb->sb_socket, buf, len, 0)"
+    if code.count(blocking_send) != 1:
+        raise ValueError("Unexpected librtmp socket send implementation")
+    rtmp.write_text(code.replace(blocking_send, "send(sb->sb_socket, buf, len, MSG_NOSIGNAL)"), encoding="utf-8")
     library = output / "jni" / "arm64-v8a" / "librtmp-jni.so"
     library.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run([
         compiler, "--target=aarch64-linux-android27", "-shared", "-O2", "-fPIC", "-DNO_CRYPTO",
-        "-include", "string.h", "-I", native / "librtmp",
+        "-I", native,
         "-Wl,-soname,librtmp-jni.so", "-Wl,-z,max-page-size=16384",
         "-Wl,-z,common-page-size=16384", "-Wl,--no-undefined", "-Wl,-s",
-        "-o", library, *(native / name for name in NATIVE_FILES), "-llog",
+        "-o", library, bridge, *(native / name for name in NATIVE_FILES),
     ], check=True)
 
 

@@ -77,6 +77,7 @@
     <string name="preview_obs_note">从已保存的 RTMP 地址观看，预览静音</string>
     <string name="preview_obs_connecting">正在连接，等待画面…</string>
     <string name="preview_obs_live">OBS 画面播放中 · 静音</string>
+    <string name="preview_obs_rebuffering">OBS 画面缓冲中</string>
     <string name="preview_obs_failed">无法播放 OBS 画面。请检查电脑是否正在推流、地址和端口是否正确。</string>
     <string name="preview_obs_permission_required">访问电脑上的 OBS 需要局域网权限。允许访问后即可播放。</string>
     <string name="preview_play">播放预览</string>

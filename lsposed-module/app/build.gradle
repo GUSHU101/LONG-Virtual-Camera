@@ -39,16 +39,17 @@ def dnsWireSource = file("src/main/java/com/gushu/longvc/DnsWire.java")
 def proxyCache = rootProject.file("../build/proxy-core")
 def proxySdk = androidComponents.sdkComponents
 def rtmpPreviewStage = rootProject.file("../.github/scripts/stage-rtmp-preview.py")
+def rtmpPreviewBridge = file("src/main/rtmp/preview_rtmp.c")
 def rtmpPreviewOutput = layout.buildDirectory.dir("generated/rtmpPreview").get().asFile
 
 tasks.register("prepareRtmpPreview") {
-    inputs.file(rtmpPreviewStage)
+    inputs.files(rtmpPreviewStage, rtmpPreviewBridge)
     outputs.dir(rtmpPreviewOutput)
     doLast {
         def python = System.getProperty("os.name").startsWith("Windows") ? "python" : "python3"
         providers.exec {
             commandLine python, rtmpPreviewStage, proxySdk.sdkDirectory.get().asFile,
-                    rootProject.file("../build/rtmp-preview"), temporaryDir, rtmpPreviewOutput
+                    rootProject.file("../build/rtmp-preview"), temporaryDir, rtmpPreviewOutput, rtmpPreviewBridge
         }.result.get().assertNormalExitValue()
     }
 }
@@ -227,7 +228,6 @@ android {
             assets.srcDir(generatedAssetsDir)
             assets.srcDir(generatedProxyAssetsDir)
             assets.srcDir(new File(rtmpPreviewOutput, "assets"))
-            java.srcDir(new File(rtmpPreviewOutput, "java"))
             jniLibs.srcDir(new File(rtmpPreviewOutput, "jni"))
         }
     }
@@ -263,9 +263,6 @@ dependencies {
     implementation "androidx.exifinterface:exifinterface:1.4.2"
     implementation "androidx.media3:media3-exoplayer:1.11.1"
     implementation "androidx.media3:media3-ui:1.11.1"
-    implementation("androidx.media3:media3-datasource-rtmp:1.11.1") {
-        exclude group: "io.antmedia", module: "rtmp-client"
-    }
     compileOnly "androidx.annotation:annotation-experimental:1.4.1"
     compileOnly "androidx.annotation:annotation-jvm:1.8.1"
     compileOnly "io.github.libxposed:api:102.0.0"

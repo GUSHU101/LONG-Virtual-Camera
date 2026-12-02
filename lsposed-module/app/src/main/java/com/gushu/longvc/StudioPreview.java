@@ -31,7 +31,6 @@ import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.datasource.rtmp.RtmpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
@@ -64,6 +63,7 @@ final class StudioPreview {
     private View player;
     private Future<?> imageTask;
     private ExoPlayer stream;
+    private PreviewRtmpSession obsSession;
     private boolean playingObs;
     private boolean renderedObs;
     private boolean waitingForPermission;
@@ -251,14 +251,15 @@ final class StudioPreview {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         mount(panel, display);
         try {
-            // Report a broken native library here before Media3 starts its loader thread.
-            System.loadLibrary("rtmp-jni");
+            // Load the native bridge here so a packaging error never reaches the loader thread.
+            obsSession = new PreviewRtmpSession();
             stream = new ExoPlayer.Builder(activity).build();
             stream.setTrackSelectionParameters(stream.getTrackSelectionParameters().buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build());
             stream.setVideoSurfaceView(surface);
             stream.addListener(new Player.Listener() {
                 private boolean rendered;
+                private final TextView note = panel.findViewById(R.id.preview_note);
 
                 @Override public void onVideoSizeChanged(VideoSize size) {
                     if (generation == request && size.height > 0) {
@@ -273,7 +274,6 @@ final class StudioPreview {
                     if (streamTimeout != null) main.removeCallbacks(streamTimeout);
                     streamTimeout = null;
                     status.setVisibility(View.GONE);
-                    TextView note = panel.findViewById(R.id.preview_note);
                     note.setText(R.string.preview_obs_live);
                 }
 
@@ -282,13 +282,17 @@ final class StudioPreview {
                     if (playbackState == Player.STATE_ENDED) {
                         fail(panel, generation);
                     } else if (playbackState == Player.STATE_BUFFERING && streamTimeout == null) {
-                        status.setText(R.string.preview_obs_connecting);
+                        renderedObs = false;
+                        status.setText(rendered ? R.string.preview_obs_rebuffering : R.string.preview_obs_connecting);
                         status.setVisibility(View.VISIBLE);
+                        if (rendered) note.setText(R.string.preview_obs_rebuffering);
                         scheduleStreamTimeout(panel, generation);
                     } else if (playbackState == Player.STATE_READY && rendered) {
                         if (streamTimeout != null) main.removeCallbacks(streamTimeout);
                         streamTimeout = null;
+                        renderedObs = true;
                         status.setVisibility(View.GONE);
+                        note.setText(R.string.preview_obs_live);
                     }
                 }
 
@@ -296,7 +300,7 @@ final class StudioPreview {
                     fail(panel, generation);
                 }
             });
-            stream.setMediaSource(new ProgressiveMediaSource.Factory(new RtmpDataSource.Factory())
+            stream.setMediaSource(new ProgressiveMediaSource.Factory(obsSession)
                     .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(0))
                     .createMediaSource(MediaItem.fromUri(address)));
             stream.prepare();
@@ -340,6 +344,8 @@ final class StudioPreview {
         streamTimeout = null;
         if (imageTask != null) imageTask.cancel(true);
         imageTask = null;
+        if (obsSession != null) obsSession.cancel();
+        obsSession = null;
         if (stream != null) stream.release();
         stream = null;
         if (player instanceof VideoView video) video.stopPlayback();

@@ -28,8 +28,7 @@ sing-box - https://github.com/SagerNet/sing-box/tree/v1.14.6
   are included beside the executable in APK assets/proxy/arm64-v8a/.
   Source archive: https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.6.tar.gz
 
-AndroidX Media3 1.11.1 and Ant Media LibRtmp-Client-for-Android
+AndroidX Media3 1.11.1 and librtmp from Ant Media LibRtmp-Client-for-Android
   Used for playback in the in-app media monitor.
-  Media3 and the Android client wrapper are Apache-2.0.
-  The client includes librtmp under LGPL-2.1-or-later.
+  Media3 is Apache-2.0. librtmp is LGPL-2.1-or-later.
   The pinned sources and licenses are identified in APK assets/licenses/rtmp-preview/.
