@@ -261,7 +261,7 @@
     <string name="proxy_health_time">后台检查更新于 %1$s</string>
     <string name="proxy_health_conflict">运行期间检测到其他代理组件。可停止代理并检查路由恢复。</string>
     <string name="proxy_health_conflict_unknown">代理仍在运行，暂时无法读取防火墙或其他 TUN 的状态。</string>
-    <string name="proxy_health_dns_failed">路由存在，后台链接检查遇到 DNS 解析失败。</string>
+    <string name="proxy_health_dns_failed">路由仍在运行，后台检查发现代理 DNS 解析失败。</string>
     <string name="proxy_health_failed">路由存在，最近一次后台链接检查失败。可手动重测或停止代理。</string>
     <string name="proxy_route_unverified">代理进程仍在，但接口、策略规则或实际路由检查失败。</string>
     <string name="proxy_policy_partial">专用路由和抽样通过。检测到更高优先级的规则，它可能改变部分应用或套接字的路由。</string>
@@ -316,6 +316,11 @@
     <string name="proxy_router_dns_unverified">路由器 DNS 转发规则异常，网站解析可能失败。可断开并重新连接代理。</string>
     <string name="proxy_router_dns_network_changed">当前网络或 DNS 已变化。若提示持续存在，请重新连接代理。</string>
     <string name="proxy_router_dns_failed">已检测到路由器 Fake-IP，但手机未能建立代理 DNS 路径。系统代理已回滚。</string>
+    <string name="proxy_router_dns_udp_failed">UDP DNS 未返回完整有效的地址。</string>
+    <string name="proxy_router_dns_tcp_failed">TCP DNS 未返回完整有效的地址。</string>
+    <string name="proxy_router_dns_both_failed">UDP 和 TCP DNS 均未返回有效地址。</string>
+    <string name="proxy_router_dns_probe_unavailable">无法运行 DNS 验证组件。</string>
+    <string name="proxy_router_dns_rules_failed">DNS 转发规则安装失败。</string>
     <string name="proxy_application_checking">正在通过 Android 应用网络检查 DNS 和 HTTPS。</string>
     <string name="proxy_application_verified">Android 应用的域名解析和 HTTPS 访问通过。</string>
     <string name="proxy_application_dns_failed">Android 应用仍无法正常解析域名。</string>

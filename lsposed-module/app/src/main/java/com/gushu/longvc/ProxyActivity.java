@@ -1408,6 +1408,11 @@ public final class ProxyActivity extends Activity {
             case "dns_failed" -> R.string.proxy_dns_failed;
             case "tun_probe_failed" -> R.string.proxy_tun_probe_failed;
             case "router_dns_failed" -> R.string.proxy_router_dns_failed;
+            case "router_dns_udp_failed" -> R.string.proxy_router_dns_udp_failed;
+            case "router_dns_tcp_failed" -> R.string.proxy_router_dns_tcp_failed;
+            case "router_dns_both_failed" -> R.string.proxy_router_dns_both_failed;
+            case "router_dns_probe_unavailable" -> R.string.proxy_router_dns_probe_unavailable;
+            case "router_dns_rules_failed" -> R.string.proxy_router_dns_rules_failed;
             case "router_dns_network_changed" -> R.string.proxy_router_dns_network_changed;
             case "start_failed" -> R.string.proxy_start_failed;
             case "start_device_timeout" -> R.string.proxy_start_device_timeout;

@@ -41,7 +41,8 @@ def verify(apk: Path) -> None:
         proxy = "assets/proxy/arm64-v8a/"
         files = sorted(name.removeprefix(proxy) for name in archive.namelist()
                        if name.startswith(proxy) and not name.endswith("/"))
-        if files != ["LICENSE", "SOURCE", "longvc-proxy.sh", "region-locale.dex", "sing-box", "sing-box.sha256"]:
+        if files != ["LICENSE", "SOURCE", "longvc-proxy.sh", "region-locale.dex", "router-dns-probe.dex",
+                     "sing-box", "sing-box.sha256"]:
             raise ValueError("APK proxy payload has missing, duplicate or unexpected files")
         core = archive.read(proxy + "sing-box")
         if core[:6] != b"\x7fELF\x02\x01" or core[18:20] != b"\xb7\x00":
@@ -58,6 +59,9 @@ def verify(apk: Path) -> None:
         locale = archive.read(proxy + "region-locale.dex")
         if not locale.startswith(b"dex\n") or sha256(locale).hexdigest().encode() not in launcher:
             raise ValueError("Proxy controller cannot verify its system language helper")
+        dns_probe = archive.read(proxy + "router-dns-probe.dex")
+        if not dns_probe.startswith(b"dex\n") or sha256(dns_probe).hexdigest().encode() not in launcher:
+            raise ValueError("Proxy controller cannot verify its router DNS helper")
         if b"GNU GENERAL PUBLIC LICENSE" not in archive.read(proxy + "LICENSE"):
             raise ValueError("Missing sing-box license")
         if b"https://github.com/SagerNet/sing-box/tree/" not in archive.read(proxy + "SOURCE"):

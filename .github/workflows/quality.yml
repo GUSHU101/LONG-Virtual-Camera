@@ -48,9 +48,10 @@ jobs:
           out=$(mktemp -d)
           javac -d "$out" "$src/RootOperations.java" "$src/StudioOperations.java" "$src/RuntimeState.java" \
             "$src/RootShell.java" "$src/ProxyEndpoint.java" "$src/ProxyDns.java" \
-            tests/jvm/RootLifecycleTest.java tests/jvm/ProxyEndpointTest.java
+            "$src/DnsWire.java" tests/jvm/RootLifecycleTest.java tests/jvm/ProxyEndpointTest.java tests/jvm/DnsWireTest.java
           java -cp "$out" com.gushu.longvc.RootLifecycleTest
           java -cp "$out" com.gushu.longvc.ProxyEndpointTest
+          java -cp "$out" com.gushu.longvc.DnsWireTest
       - name: Shared-memory and media geometry tests
         run: |
           set -euo pipefail

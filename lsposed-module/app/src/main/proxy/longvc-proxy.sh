@@ -20,6 +20,7 @@ ROUTER_DNS=router-dns.ip
 ROUTER_DNS_NETWORK=router-dns.network
 ROUTER_DNS_PENDING=router-dns.pending
 ROUTER_DNS_REBIND=router-dns.rebind
+ROUTER_DNS_PROBE=router-dns-probe-@ROUTER_DNS_PROBE_SHA256@.dex
 start_phase=''
 DEFAULT_CHECK_URL=https://www.google.com/generate_204
 BACKUP_CHECK_URL=https://1.1.1.1/cdn-cgi/trace
@@ -388,14 +389,22 @@ rebind_router_dns() {
 }
 
 router_dns_reply() {
-    # A complete DNS-over-TCP A query for example.com sent to the local listener.
-    { printf '\000\035\070\021\001\000\000\001\000\000\000\000\000\000\007example\003com\000\000\001\000\001'; sleep 8; } |
-        timeout -k 0.2 9 toybox nc -W 8 -w 1 127.0.0.1 15353 |
-        od -An -v -t u1 | awk '
-            { for (i=1;i<=NF;i++) b[++n]=$i }
-            END { exit !(n>=14 && n==b[1]*256+b[2]+2 && b[3]==56 && b[4]==17 &&
-                         b[5]>=128 && b[6]%16==0 && b[9]+b[10]>0) }
-        '
+    if [ ! -f "$ROUTER_DNS_PROBE" ] || [ -L "$ROUTER_DNS_PROBE" ] ||
+       [ "$(sha256sum "$ROUTER_DNS_PROBE" | cut -d ' ' -f 1)" != '@ROUTER_DNS_PROBE_SHA256@' ]; then
+        reason=router_dns_probe_unavailable
+        return 1
+    fi
+    dns_result=0
+    CLASSPATH="$PWD/$ROUTER_DNS_PROBE" timeout -k 0.2 7 app_process /system/bin \
+        com.gushu.longvc.RouterDnsProbe >/dev/null 2>&1 || dns_result=$?
+    case "$dns_result" in
+        0) return 0 ;;
+        21) reason=router_dns_udp_failed ;;
+        22) reason=router_dns_tcp_failed ;;
+        23) reason=router_dns_both_failed ;;
+        *) reason=router_dns_probe_unavailable ;;
+    esac
+    return 1
 }
 
 start_router_dns() {
@@ -750,9 +759,14 @@ check_health_link() {
     # The caller releases session.lock before any request. A stop or node
     # switch can proceed while the check is waiting on a remote server.
     if [ -z "$1" ]; then return 0; fi
+    dns_targets=$(cat "$ROUTER_DNS" 2>/dev/null || true)
+    dns_network=$(cat "$ROUTER_DNS_NETWORK" 2>/dev/null || true)
     probe=$(mktemp health-probe.XXXXXX) || return 0
     if probe_with_cancellation tun_probe "$1"; then
         health_result=healthy
+        if [ -n "$dns_targets" ] && [ "$dns_targets" != none ] && ! probe_with_cancellation router_dns_reply; then
+            health_result=health_dns_failed
+        fi
     elif [ "$reason" = dns_failed ]; then
         health_result=health_dns_failed
     else
@@ -761,6 +775,8 @@ check_health_link() {
     rm -f -- "$probe" "$probe.result"
     exec 9>session.lock
     if flock -xn 8 8>&9 && ! cancelled && current_session && [ "$session" = "$2" ] &&
+        [ "$dns_targets" = "$(cat "$ROUTER_DNS" 2>/dev/null || true)" ] &&
+        [ "$dns_network" = "$(cat "$ROUTER_DNS_NETWORK" 2>/dev/null || true)" ] &&
         [ "$(cat "$READY" 2>/dev/null)" = "$2" ] && running; then
         record_health "$health_result" || true
     fi
@@ -979,11 +995,13 @@ case "$action" in
                             start_phase=dns
                             # Verify the resolver before moving app traffic away from
                             # the router that issued the existing Fake-IP answers.
+                            reason=router_dns_rules_failed
                             if { [ "$router_dns_address" != none ] && ! probe_with_cancellation router_dns_reply; } ||
                                ! start_router_dns; then
+                                [ "$reason" != response ] || reason=router_dns_rules_failed
                                 stop_core || fail recovery_unverified
                                 cancelled && fail cancelled
-                                fail router_dns_failed
+                                fail router_dns_failed "$reason"
                             fi
                             start_phase=routes
                             if ! owned_core "$child" || ! read_network || ! route_coverage ||

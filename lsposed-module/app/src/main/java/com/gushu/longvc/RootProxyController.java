@@ -33,7 +33,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -96,6 +95,7 @@ final class RootProxyController {
     private static final String ASSETS = "proxy/arm64-v8a/";
     private static final String SCRIPT = "longvc-proxy.sh";
     private static final String BINARY = "sing-box";
+    private static final String ROUTER_DNS_PROBE = "router-dns-probe.dex";
     static final String TIMEZONE_BOOT_PREFS = "proxy_timezone";
     static final String TIMEZONE_BOOT_ENABLED = "recover_on_boot";
     private static final String TRUSTED = RootShell.TRUSTED_STORAGE + "trusted_dir /data/cr && trusted_dir " + DIR;
@@ -366,6 +366,8 @@ final class RootProxyController {
         }
         String fence = readFence();
         if (fence == null) return false;
+        if (planned.forwarding()) stageRouterDnsProbe();
+        if (stopping || generation != GENERATION.get() || !routerDnsStillCurrent(planned)) return false;
         String targets = planned.forwarding() ? String.join(",", planned.addresses()) : "none";
         String networkHandle = Long.toUnsignedString(link.network().getNetworkHandle());
         String updated = inspect("router-dns-rebind " + fence + " " + session + " " + targets + " " + networkHandle
@@ -447,7 +449,7 @@ final class RootProxyController {
             socket.connect(new InetSocketAddress(server, 53));
             socket.setSoTimeout(1200);
             for (String name : List.of("example.com", "www.google.com")) {
-                byte[] request = dnsQuery(name);
+                byte[] request = DnsWire.addressQuery(name);
                 socket.send(new DatagramPacket(request, request.length));
                 byte[] response = new byte[1232];
                 DatagramPacket packet = new DatagramPacket(response, response.length);
@@ -456,7 +458,7 @@ final class RootProxyController {
                 } catch (SocketTimeoutException unavailable) {
                     continue;
                 }
-                if (fakeDnsAnswer(request, response, packet.getLength())) return true;
+                if ((DnsWire.answerFlags(request, response, packet.getLength()) & DnsWire.FAKE_ADDRESS) != 0) return true;
             }
         } catch (IOException unavailable) {
             return false;
@@ -464,53 +466,9 @@ final class RootProxyController {
         return false;
     }
 
-    private static byte[] dnsQuery(String name) {
-        byte[] request = new byte[12 + name.length() + 2 + 4];
-        int transaction = ThreadLocalRandom.current().nextInt(65536);
-        request[0] = (byte) (transaction >> 8);
-        request[1] = (byte) transaction;
-        request[2] = 1;
-        request[5] = 1;
-        int next = 12;
-        for (String label : name.split("\\.")) {
-            request[next++] = (byte) label.length();
-            for (int i = 0; i < label.length(); i++) request[next++] = (byte) label.charAt(i);
-        }
-        request[request.length - 3] = 1;
-        request[request.length - 1] = 1;
-        return request;
-    }
-
-    private static boolean fakeDnsAnswer(byte[] query, byte[] response, int length) {
-        if (length < query.length || response[0] != query[0] || response[1] != query[1]
-                || (response[2] & 0x82) != 0x80 || (response[3] & 15) != 0
-                || response[4] != 0 || response[5] != 1) return false;
-        for (int i = 12; i < query.length; i++) if (response[i] != query[i]) return false;
-        int answers = (response[6] & 255) * 256 + (response[7] & 255);
-        int next = query.length;
-        for (int i = 0; i < answers; i++) {
-            while (next < length) {
-                int label = response[next++] & 255;
-                if (label == 0) break;
-                if ((label & 0xc0) == 0xc0) { next++; break; }
-                if (label > 63) return false;
-                next += label;
-            }
-            if (next + 10 > length) return false;
-            int dataLength = (response[next + 8] & 255) * 256 + (response[next + 9] & 255);
-            int data = next + 10;
-            if (data + dataLength > length) return false;
-            if (response[next] == 0 && response[next + 1] == 1 && response[next + 2] == 0
-                    && response[next + 3] == 1 && dataLength == 4 && (response[data] & 255) == 198
-                    && (response[data + 1] & 254) == 18) return true;
-            next = data + dataLength;
-        }
-        return false;
-    }
-
     private static boolean benchmarkAddress(InetAddress ip) {
         byte[] value = ip.getAddress();
-        return value.length == 4 && (value[0] & 255) == 198 && (value[1] & 254) == 18;
+        return value.length == 4 && DnsWire.isFakeAddress(value, 0);
     }
 
     private static InetAddress[] resolveNetwork(Network network, String hostname) throws InterruptedException {
@@ -549,6 +507,7 @@ final class RootProxyController {
         JSONArray gatewayAddresses = new JSONArray();
         boolean forwarding = routerDns != null && routerDns.forwarding();
         boolean routerDnsEnabled = routerDns != null && (forwarding || independentGateway(profile, resolver));
+        if (forwarding) stageRouterDnsProbe();
         if (forwarding && !independentGateway(profile, resolver)) {
             for (InetAddress address : resolveNetwork(routerDns.network(), profile.server())) {
                 if (!benchmarkAddress(address) && address.getHostAddress().indexOf('%') < 0) {
@@ -719,6 +678,11 @@ final class RootProxyController {
         String file = "region-locale.dex";
         String digest = assetDigest(file);
         stage(file, "region-locale-" + digest + ".dex", digest);
+    }
+
+    private void stageRouterDnsProbe() throws IOException, InterruptedException, NoSuchAlgorithmException {
+        String digest = assetDigest(ROUTER_DNS_PROBE);
+        stage(ROUTER_DNS_PROBE, "router-dns-probe-" + digest + ".dex", digest);
     }
 
     void recoverTimezoneAfterBoot() throws Exception {
