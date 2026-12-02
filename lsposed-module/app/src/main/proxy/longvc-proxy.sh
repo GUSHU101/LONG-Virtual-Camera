@@ -668,11 +668,9 @@ if [ "$action" != status ] && [ "$action" != location ]; then
     exec 9>session.lock
     # Explicit duplication lets Android mksh pass the lock descriptor to Toybox.
     if [ "$action" = stop ]; then
-        lock_attempt=0
-        until timeout -k 0.2 2 flock -x 8 8>&9; do
-            lock_attempt=$((lock_attempt + 1))
-            [ "$lock_attempt" -lt 3 ] || fail stop_pending
-        done
+        # The watching process can already be restoring routes and Android's
+        # settings after the fence changes. Give that verified cleanup time to finish.
+        timeout -k 0.2 16 flock -x 8 8>&9 || fail stop_pending
     else
         timeout -k 0.2 6 flock -x 8 8>&9 || fail busy
     fi

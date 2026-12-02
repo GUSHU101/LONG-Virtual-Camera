@@ -201,7 +201,7 @@ final class RootProxyController {
                 // The APK contains the entire controller. Recovery can execute
                 // it directly even when the installed controller is outdated.
                 try (InputStream input = context.getAssets().open(ASSETS + SCRIPT)) {
-                    String result = resultCode(shell.stream(command, input, 30));
+                    String result = resultCode(shell.stream(command, input, 45));
                     if ("stopped".equals(result)) {
                         try {
                             new ProxyProfileStore(context).clearActive();
