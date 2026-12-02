@@ -33,6 +33,10 @@ public final class ProxyEndpointTest {
         require(Arrays.equals(ProxyDns.AUTO.attempts(true, true),
                 new ProxyDns[]{ProxyDns.SYSTEM, ProxyDns.CLOUDFLARE, ProxyDns.GOOGLE}), "Resolver order");
         require(Arrays.equals(ProxyDns.AUTO.attempts(true, false), new ProxyDns[]{ProxyDns.SYSTEM}), "Preflight disabled");
+        require(Arrays.equals(ProxyDns.AUTO.attempts(true, true, ProxyDns.GOOGLE),
+                new ProxyDns[]{ProxyDns.GOOGLE, ProxyDns.SYSTEM, ProxyDns.CLOUDFLARE}), "Known working resolver first");
+        require(Arrays.equals(ProxyDns.CLOUDFLARE.attempts(true, true, ProxyDns.GOOGLE),
+                new ProxyDns[]{ProxyDns.CLOUDFLARE}), "Explicit resolver retained");
         require(Arrays.equals(ProxyDns.GOOGLE.attempts(false, true), new ProxyDns[]{ProxyDns.SYSTEM}), "Literal override");
         require(ProxyDns.retryable("dns_failed") && ProxyDns.retryable("probe_timeout")
                 && ProxyDns.retryable("connection_failed") && !ProxyDns.retryable("timeout")

@@ -180,6 +180,11 @@
     <string name="proxy_node_unidentified">当前系统代理已连接。此会话缺少节点记录。</string>
     <string name="proxy_forget_confirm">从已保存节点中移除该配置？</string>
     <string name="proxy_connect_progress">正在验证节点并连接…</string>
+    <string name="proxy_connect_cancel">取消连接</string>
+    <string name="proxy_switch_cancel">取消切换</string>
+    <string name="proxy_switch_progress">正在验证新节点并切换…</string>
+    <string name="proxy_switch_cancelling">正在取消节点验证，当前连接仍会保留。</string>
+    <string name="proxy_switch_in_handover">已开始切换路由，请等待验证或恢复完成。可用系统代理开关断开。</string>
     <string name="proxy_disconnect_progress">正在断开并恢复系统网络…</string>
     <string name="proxy_host_invalid">请输入有效的域名或 IP 地址</string>
     <string name="proxy_port_invalid">请输入 1–65535 之间的端口</string>
@@ -289,6 +294,7 @@
     <string name="proxy_conflict_unknown">无法读取网络或防火墙状态，已暂停启动。</string>
     <string name="proxy_cancelled">本次代理操作已取消。</string>
     <string name="proxy_start_recovered">启动超时或状态丢失，已确认核心和路由恢复。</string>
+    <string name="proxy_start_confirmed">已重新核对本次会话，代理和系统路由已就绪。</string>
     <string name="proxy_already_running">代理已在运行。更换配置前请先停止。</string>
     <string name="proxy_invalid">请检查协议、服务器、端口和认证信息。</string>
     <string name="proxy_url_invalid">请输入不含用户名和密码的 HTTP 或 HTTPS 链接。</string>

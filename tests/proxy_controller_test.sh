@@ -281,10 +281,12 @@ failure_status=$(control status blockers)
 rm "$root/start.failure"
 fence=$(control fence)
 default_probe='https://www.google.com/generate_204'
-[[ $(printf '%s\n{}\n' "$default_probe" | STARTUP_PROBE=timeout control test "$fence" startup) == proxy=response ]]
+[[ $(printf '%s\n{}\n' "$default_probe" | STARTUP_PROBE=timeout control test "$fence" startup) == proxy=response_fallback ]]
 [[ $(printf '%s\n{}\n' "$default_probe" | STARTUP_PROBE=timeout control test "$fence" || true) == proxy=probe_timeout ]]
 [[ $(printf '%s\n{}\n' "$default_probe" | STARTUP_PROBE=auth control test "$fence" startup || true) == proxy=auth_failed ]]
 [[ $(printf 'https://example.com/\n{}\n' | STARTUP_PROBE=timeout control test "$fence" startup || true) == proxy=probe_timeout ]]
+[[ $(printf '%s\n{}\n{}\n' "$default_probe" | control start "$fence" manual prechecked || true) == proxy=invalid_configuration ]]
+[[ $(printf '\n\n{}\n' | control start "$fence" manual normal bad-session || true) == proxy=invalid_configuration ]]
 "$root/sing-box" run -c active.json &
 fixture_pid=$!
 for ((i = 0; i < 20; i++)); do

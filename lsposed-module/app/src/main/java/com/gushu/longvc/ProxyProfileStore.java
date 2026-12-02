@@ -44,7 +44,7 @@ final class ProxyProfileStore {
         }
     }
 
-    record Active(String session, Saved node) {}
+    record Active(String session, Saved node, ProxyDns resolver) {}
 
     private static final String PROVIDER = "AndroidKeyStore";
     private static final String ALIAS = "longvc_proxy_profile_v1";
@@ -91,11 +91,15 @@ final class ProxyProfileStore {
 
     synchronized Active active() throws Exception {
         JSONObject value = read(ACTIVE);
-        return value == null ? null : new Active(value.getString("session"), parse(value.getJSONObject("node")));
+        if (value == null) return null;
+        String resolver = value.optString("resolver", "");
+        return new Active(value.getString("session"), parse(value.getJSONObject("node")),
+                resolver.isEmpty() ? null : ProxyDns.valueOf(resolver));
     }
 
-    synchronized void saveActive(String session, Saved node) throws Exception {
-        write(ACTIVE, new JSONObject().put("session", session).put("node", serialize(node)));
+    synchronized void saveActive(String session, Saved node, ProxyDns resolver) throws Exception {
+        write(ACTIVE, new JSONObject().put("session", session).put("node", serialize(node))
+                .put("resolver", resolver.name()));
     }
 
     synchronized void clearActive() throws IOException {

@@ -79,12 +79,32 @@ final class RootProxyController {
     private static volatile boolean stopping;
     private final Context context;
     private final RootShell shell = new RootShell();
+    private record PreparedStart(ProxyDns resolver, String checkedUrl, String code) {}
 
     RootProxyController(Context context) {
         this.context = context.getApplicationContext();
     }
 
     static long submissionGeneration() { return GENERATION.get(); }
+
+    static final class SwitchRequest {
+        private boolean cancelled;
+        private boolean handover;
+
+        synchronized boolean cancelBeforeHandover() {
+            if (handover) return false;
+            cancelled = true;
+            return true;
+        }
+
+        synchronized boolean beginHandover() {
+            if (cancelled) return false;
+            handover = true;
+            return true;
+        }
+
+        synchronized boolean isCancelled() { return cancelled; }
+    }
 
     static final class DownloadRequest {
         private final String id = UUID.randomUUID().toString();
@@ -96,7 +116,7 @@ final class RootProxyController {
 
     String start(ProxyProfile profile, String url, boolean monitor, long generation) throws Exception {
         synchronized (LIFECYCLE) {
-            String result = startNode(new ProxyProfileStore.Saved(profile, url, monitor), generation, null);
+            String result = startNode(new ProxyProfileStore.Saved(profile, url, monitor), generation, null, null, null);
             if (("timeout".equals(result) || "unknown".equals(result)) && generation == GENERATION.get()) {
                 return switch (stop()) {
                     case "stopped" -> "start_recovered";
@@ -108,13 +128,14 @@ final class RootProxyController {
         }
     }
 
-    String switchNode(ProxyProfileStore.Saved candidate, long generation) throws Exception {
+    String switchNode(ProxyProfileStore.Saved candidate, long generation, SwitchRequest request) throws Exception {
         synchronized (LIFECYCLE) {
-            if (stopping || generation != GENERATION.get()) return "cancelled";
+            if (stopping || generation != GENERATION.get() || request.isCancelled()) return "cancelled";
             RootShell.Result current = inspectResult("status session", null);
             String session = sessionId(current);
             if (session == null) {
                 if ("stopped".equals(resultCode(current))) {
+                    if (!request.beginHandover()) return "cancelled";
                     return start(candidate.profile(), candidate.url(), candidate.monitor(), generation);
                 }
                 return "switch_unavailable";
@@ -124,8 +145,10 @@ final class RootProxyController {
             if (previous == null || !session.equals(previous.session())) return "switch_unavailable";
             String fence = readFence();
             if (fence == null) return "switch_unavailable";
+            PreparedStart prepared = null;
             if (!candidate.url().isEmpty()) {
-                String preflight = test(candidate.profile(), candidate.url(), generation, true);
+                prepared = prepareSwitch(candidate, fence, generation, request);
+                String preflight = prepared.code();
                 if ("cancelled".equals(preflight)) return preflight;
                 if (!preflight.startsWith("response")) {
                     return switch (preflight) {
@@ -135,13 +158,13 @@ final class RootProxyController {
                     };
                 }
             }
-            if (stopping || generation != GENERATION.get()) return "cancelled";
+            if (stopping || generation != GENERATION.get() || !request.beginHandover()) return "cancelled";
             String stopped = inspect("switch-stop " + fence + " " + session, null);
             if (!"stopped".equals(stopped)) return stopped;
 
             String result;
             try {
-                result = startNode(candidate, generation, fence);
+                result = startNode(candidate, generation, fence, prepared, null);
             } catch (InterruptedException interrupted) {
                 throw interrupted;
             } catch (Exception failure) {
@@ -153,39 +176,84 @@ final class RootProxyController {
                 RootShell.Result observed = inspectResult("status session", null);
                 if (!"stopped".equals(resultCode(observed))) return "recovery_unverified";
             }
-            String restored = startNode(previous.node(), generation, fence);
+            String restored = startNode(previous.node(), generation, fence, null, previous.resolver());
             if ("cancelled".equals(restored)) return restored;
             return started(restored) ? "switch_restored" : "switch_restore_failed";
         }
     }
 
-    private String startNode(ProxyProfileStore.Saved node, long generation, String originalFence) throws Exception {
+    private PreparedStart prepareSwitch(ProxyProfileStore.Saved node, String fence, long generation,
+                                        SwitchRequest request) throws Exception {
+        String controller = install();
+        ProxyProfile profile = node.profile();
+        ProxyDns[] resolvers = gatewayResolvers(profile, true, null);
+        String code = "unknown";
+        for (ProxyDns resolver : resolvers) {
+            if (stopping || generation != GENERATION.get() || request.isCancelled()) {
+                return new PreparedStart(null, "", "cancelled");
+            }
+            code = invoke(controller, "test " + fence + " startup",
+                    (node.url() + "\n" + profile.config(false, resolver)).getBytes(StandardCharsets.UTF_8));
+            if (request.isCancelled()) return new PreparedStart(null, "", "cancelled");
+            if ("response".equals(code)) return new PreparedStart(resolver, node.url(), code);
+            if ("response_fallback".equals(code)) return new PreparedStart(resolver, ProxyProfile.BACKUP_TEST_URL, code);
+            if (!ProxyDns.retryable(code)) break;
+        }
+        return new PreparedStart(null, "", code);
+    }
+
+    private String startNode(ProxyProfileStore.Saved node, long generation, String originalFence,
+                             PreparedStart prepared, ProxyDns preferred) throws Exception {
         if (stopping || generation != GENERATION.get()) return "cancelled";
         String controller = install();
         String fence = originalFence == null ? readFence() : originalFence;
         if (fence == null) return "unknown";
         ProxyProfile profile = node.profile();
-        return tryGatewayDns(profile, !node.url().isEmpty(), generation, resolver -> {
-            byte[] config = (node.url() + "\n" + (node.url().isEmpty() ? "" : profile.config(false, resolver)) + "\n"
-                    + profile.config(true, resolver)).getBytes(StandardCharsets.UTF_8);
-            RootShell.Result response = invokeResult(controller, "start " + fence
-                    + (node.monitor() ? " monitor" : " manual"), config);
-            String code = resultCode(response);
-            if (started(code) && !stopping && generation == GENERATION.get()) {
-                String session = sessionId(response);
-                if (session == null) return new Observation("routed_without_snapshot", 0, false);
-                try {
-                    new ProxyProfileStore(context).saveActive(session, node);
-                } catch (Exception failure) {
-                    return new Observation("routed_without_snapshot", 0, false);
-                }
+        if (prepared != null) {
+            return startWithResolver(node, generation, controller, fence, prepared.resolver(), prepared);
+        }
+        return tryGatewayDns(gatewayResolvers(profile, !node.url().isEmpty(), preferred), generation,
+                resolver -> new Observation(startWithResolver(node, generation, controller, fence, resolver, null),
+                        0, false)).code();
+    }
+
+    private String startWithResolver(ProxyProfileStore.Saved node, long generation, String controller,
+                                     String fence, ProxyDns resolver, PreparedStart prepared) throws Exception {
+        if (stopping || generation != GENERATION.get()) return "cancelled";
+        ProxyProfile profile = node.profile();
+        String url = prepared == null ? node.url() : prepared.checkedUrl();
+        String upstream = prepared != null || url.isEmpty() ? "" : profile.config(false, resolver).toString();
+        byte[] config = (url + "\n" + upstream + "\n" + profile.config(true, resolver)).getBytes(StandardCharsets.UTF_8);
+        String expectedSession = UUID.randomUUID().toString();
+        RootShell.Result response = invokeResult(controller, "start " + fence + (node.monitor() ? " monitor" : " manual")
+                + (prepared == null ? " normal " : " prechecked ") + expectedSession, config);
+        String code = resultCode(response);
+        if (stopping || generation != GENERATION.get()) return "cancelled";
+        String session = sessionId(response);
+        if ("timeout".equals(code) || "unknown".equals(code)) {
+            RootShell.Result observed = invokeResult(controller, "status session", null);
+            String observedCode = resultCode(observed);
+            if (expectedSession.equals(sessionId(observed))
+                    && ("routed".equals(observedCode) || "healthy".equals(observedCode))) {
+                session = expectedSession;
+                code = "start_confirmed";
             }
-            return new Observation(code, 0, false);
-        }).code();
+        }
+        if (stopping || generation != GENERATION.get()) return "cancelled";
+        if (started(code)) {
+            if (!expectedSession.equals(session)) return "routed_without_snapshot";
+            try {
+                new ProxyProfileStore(context).saveActive(session, node, resolver);
+            } catch (Exception failure) {
+                return "routed_without_snapshot";
+            }
+        }
+        return code;
     }
 
     private static boolean started(String code) {
-        return "routed".equals(code) || code.startsWith("verified") || "routed_without_snapshot".equals(code);
+        return "routed".equals(code) || code.startsWith("verified") || "start_confirmed".equals(code)
+                || "routed_without_snapshot".equals(code);
     }
 
     private static boolean uncertainStart(String code) {
@@ -324,16 +392,12 @@ final class RootProxyController {
     }
 
     String test(ProxyProfile profile, String url, long generation) throws Exception {
-        return test(profile, url, generation, false);
-    }
-
-    private String test(ProxyProfile profile, String url, long generation, boolean startup) throws Exception {
         synchronized (LIFECYCLE) {
             if (stopping || generation != GENERATION.get()) return "cancelled";
             String controller = install();
             String fence = readFence();
             if (fence == null) return "unknown";
-            String action = "test " + fence + (startup ? " startup" : "");
+            String action = "test " + fence;
             return tryGatewayDns(profile, true, generation, resolver -> new Observation(invoke(controller, action,
                     (url + "\n" + profile.config(false, resolver)).getBytes(StandardCharsets.UTF_8)), 0, false)).code();
         }
@@ -429,7 +493,14 @@ final class RootProxyController {
     }
 
     private Observation tryGatewayDns(ProxyProfile profile, boolean probe, long generation, DnsAttempt attempt) throws Exception {
-        ProxyDns[] resolvers = profile.dns.attempts(profile.usesGatewayHostname(), probe && profile.canUseAutomaticDoh());
+        return tryGatewayDns(gatewayResolvers(profile, probe, null), generation, attempt);
+    }
+
+    private static ProxyDns[] gatewayResolvers(ProxyProfile profile, boolean probe, ProxyDns preferred) {
+        return profile.dns.attempts(profile.usesGatewayHostname(), probe && profile.canUseAutomaticDoh(), preferred);
+    }
+
+    private Observation tryGatewayDns(ProxyDns[] resolvers, long generation, DnsAttempt attempt) throws Exception {
         for (int i = 0; i < resolvers.length; i++) {
             if (stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
             ProxyDns resolver = resolvers[i];
@@ -487,10 +558,10 @@ final class RootProxyController {
                 + verify(path, sha) + " || exit 1; exec sh " + path + " " + action;
         if (input == null) {
             return shell.execute(command, action.endsWith(" tun-sync") ? 44
-                    : action.startsWith("switch-stop ") ? 30 : action.startsWith("location ") ? 26 : 20);
+                    : action.startsWith("switch-stop ") ? 44 : action.startsWith("location ") ? 26 : 20);
         }
         int seconds = 24;
-        if (action.startsWith("start ")) seconds = 82;
+        if (action.startsWith("start ")) seconds = action.contains(" prechecked ") ? 60 : 82;
         else if (action.startsWith("verify ") || action.endsWith(" startup")) seconds = 34;
         else if (action.startsWith("download ")) seconds = 28;
         return shell.stream(command, new ByteArrayInputStream(input), seconds);

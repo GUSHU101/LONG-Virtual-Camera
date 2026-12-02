@@ -9,6 +9,7 @@ import java.util.UUID;
 
 final class ProxyProfile {
     static final String DEFAULT_TEST_URL = "https://www.google.com/generate_204";
+    static final String BACKUP_TEST_URL = "https://1.1.1.1/cdn-cgi/trace";
     enum Protocol {
         SOCKS5("socks", false), HTTP("http", false), HTTPS("http", true),
         VLESS("vless", true), VMESS("vmess", true), HYSTERIA2("hysteria2", true);

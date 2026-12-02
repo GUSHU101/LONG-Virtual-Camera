@@ -712,13 +712,12 @@ fi
 if [ "$action" != status ] && [ "$action" != location ]; then
     exec 9>session.lock
     # Explicit duplication lets Android mksh pass the lock descriptor to Toybox.
-    if [ "$action" = stop ]; then
-        # The watching process can already be restoring routes and Android's
-        # settings after the fence changes. Give that verified cleanup time to finish.
-        timeout -k 0.2 16 flock -x 8 8>&9 || fail stop_pending
-    else
-        timeout -k 0.2 6 flock -x 8 8>&9 || fail busy
-    fi
+    case "$action" in
+        # Region synchronization or another verified recovery may hold this lock.
+        stop) timeout -k 0.2 16 flock -x 8 8>&9 || fail stop_pending ;;
+        switch-stop) timeout -k 0.2 16 flock -x 8 8>&9 || fail busy ;;
+        *) timeout -k 0.2 6 flock -x 8 8>&9 || fail busy ;;
+    esac
 fi
 case "$action" in
     status)
@@ -775,6 +774,17 @@ case "$action" in
         startup=''
         trap 'rm -f -- "$CONFIG" "$probe" "$probe.result" ${startup:+"$startup"}' EXIT
         IFS= read -r upstream || fail invalid_configuration
+        case "${4:-}" in
+            ''|normal) ;;
+            prechecked) [ -n "$url" ] && [ -z "$upstream" ] || fail invalid_configuration ;;
+            *) fail invalid_configuration ;;
+        esac
+        token=${5:-}
+        if [ -z "$token" ]; then
+            token=$(cat /proc/sys/kernel/random/uuid) || fail io
+        else
+            printf '%s\n' "$token" | grep -Eq '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' || fail invalid_configuration
+        fi
         cat > "$CONFIG"
         start_phase=config
         probe_with_cancellation check_config || fail "$reason"
@@ -782,15 +792,16 @@ case "$action" in
         if [ -n "$url" ]; then
             start_phase=upstream
             valid_url "$url" || fail invalid_configuration
-            printf '%s\n' "$upstream" > "$probe"
-            unset upstream
-            probe_startup_link "$url" fetch "$probe" upstream || fail "$reason"
+            if [ "${4:-}" != prechecked ]; then
+                printf '%s\n' "$upstream" > "$probe"
+                unset upstream
+                probe_startup_link "$url" fetch "$probe" upstream || fail "$reason"
+            fi
         fi
         cancelled && fail cancelled
         start_phase=routes
         rm -f -- "$ROUTES" "$OWNED4" "$OWNED6" "$READY" last_recovery "$HEALTH" "$HEALTH_URL"
         context=$(session_context) || fail io
-        token=$(cat /proc/sys/kernel/random/uuid) || fail io
         printf '%s\n' "$token" > "$MODE" && printf '%s\n' "$operation_fence" > start.epoch || fail io
         printf '%s %s\n' "$context" "$token" > "$SESSION.tmp" && mv -f -- "$SESSION.tmp" "$SESSION" || fail io
         printf '%s %s\n' "$$" "$(start_ticks "$$")" > start.owner || fail io
@@ -970,6 +981,7 @@ case "$action" in
             cat > "$probe"
             if [ "${3:-}" = startup ]; then
                 probe_startup_link "$url" fetch "$probe" upstream || fail "$reason"
+                if [ "$checked_url" != "$url" ]; then echo proxy=response_fallback; exit 0; fi
             else
                 probe_with_cancellation fetch "$probe" upstream "$url" || fail "$reason"
             fi

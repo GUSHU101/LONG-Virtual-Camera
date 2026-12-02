@@ -113,6 +113,7 @@ public final class ProxyActivity extends Activity {
     private Button applyNode;
     private TextView activeResult;
     private RootProxyController.DownloadRequest speedRequest;
+    private RootProxyController.SwitchRequest switchRequest;
     private ProxyLocation exitLocation;
     private boolean locating;
     private boolean locationQueued;
@@ -374,7 +375,7 @@ public final class ProxyActivity extends Activity {
         startFailureStatus.setTextColor(getColor(R.color.warning));
         speedResult = result(controls);
         speedResult.setId(R.id.proxy_speed_result);
-        recover = button(R.string.proxy_stop, R.style.DangerButton, this::stopProxy);
+        recover = button(R.string.proxy_stop, R.style.DangerButton, this::cancelOrRecover);
         controls.addView(recover);
         recover.setVisibility(View.GONE);
     }
@@ -651,8 +652,10 @@ public final class ProxyActivity extends Activity {
         if (address == null) return;
         ProxyProfileStore.Saved node = new ProxyProfileStore.Saved(profile, address, monitor.isChecked());
         long generation = RootProxyController.submissionGeneration();
+        RootProxyController.SwitchRequest request = new RootProxyController.SwitchRequest();
+        switchRequest = request;
         starting = true;
-        run(() -> controller.switchNode(node, generation), profileResult);
+        run(() -> controller.switchNode(node, generation, request), profileResult);
     }
 
     private void startProxy() {
@@ -839,6 +842,17 @@ public final class ProxyActivity extends Activity {
 
     private void stopProxy() {
         runObserved(() -> new RootProxyController.Observation(controller.stop(), 0, false), controlResult, true);
+    }
+
+    private void cancelOrRecover() {
+        if (switchRequest == null) {
+            stopProxy();
+        } else if (switchRequest.cancelBeforeHandover()) {
+            profileResult.setText(R.string.proxy_switch_cancelling);
+            setButtons(false);
+        } else {
+            profileResult.setText(R.string.proxy_switch_in_handover);
+        }
     }
 
     private void verify() {
@@ -1211,6 +1225,7 @@ public final class ProxyActivity extends Activity {
         target.setVisibility(View.VISIBLE);
         target.setText(target == speedResult ? R.string.proxy_speed_running
                 : recovery ? R.string.proxy_disconnect_progress
+                : switchRequest != null && connectionOperation ? R.string.proxy_switch_progress
                 : connectionOperation ? R.string.proxy_connect_progress : R.string.proxy_working);
         (recovery ? RootProxyController.RECOVERY_WORKER : WORKER).execute(() -> {
             long begin = SystemClock.elapsedRealtime();
@@ -1231,6 +1246,7 @@ public final class ProxyActivity extends Activity {
                 stopping = false;
                 if (connectionOperation) {
                     starting = false;
+                    switchRequest = null;
                     lastStartBlocked = status.startsWith("competing_");
                     updateProxyState(status);
                     checkStatus();
@@ -1248,7 +1264,7 @@ public final class ProxyActivity extends Activity {
                     checkStatus();
                 }
                 boolean startedTun = connectionOperation && !recovery
-                        && ("routed".equals(status) || "switched".equals(status)
+                        && ("routed".equals(status) || "start_confirmed".equals(status) || "switched".equals(status)
                         || "switch_restored".equals(status) || "routed_without_snapshot".equals(status)
                         || status.startsWith("verified"));
                 boolean testedProfile = revision == upstreamRevision && (status.startsWith("response")
@@ -1308,7 +1324,7 @@ public final class ProxyActivity extends Activity {
         boolean wasRunning = proxyRunning;
         boolean wasRecovering = recoveryRequired;
         switch (status) {
-            case "routed", "verified", "verified_cloudflare", "verified_google", "verified_fallback", "route_unverified", "healthy",
+            case "routed", "start_confirmed", "verified", "verified_cloudflare", "verified_google", "verified_fallback", "route_unverified", "healthy",
                     "health_conflict", "health_conflict_unknown", "health_dns_failed", "health_probe_failed", "already_running",
                     "switched", "switch_restored", "routed_without_snapshot" -> {
                 proxyRunning = true;
@@ -1334,6 +1350,7 @@ public final class ProxyActivity extends Activity {
             case "routed" -> R.string.proxy_routed;
             case "verified" -> R.string.proxy_verified;
             case "verified_fallback" -> R.string.proxy_verified_fallback;
+            case "start_confirmed" -> R.string.proxy_start_confirmed;
             case "response" -> R.string.proxy_response;
             case "response_cloudflare" -> R.string.proxy_response_cloudflare;
             case "response_google" -> R.string.proxy_response_google;
@@ -1421,7 +1438,9 @@ public final class ProxyActivity extends Activity {
         lookupLocation.setText(proxyRunning && (timezoneFollow || localeFollow)
                 ? R.string.proxy_location_sync : R.string.proxy_location_lookup);
         recover.setVisibility(recoveryRequired || starting ? View.VISIBLE : View.GONE);
-        recover.setEnabled(!stopping);
+        recover.setText(switchRequest != null && !stopping ? R.string.proxy_switch_cancel
+                : starting && !proxyRunning && !stopping ? R.string.proxy_connect_cancel : R.string.proxy_stop);
+        recover.setEnabled(!stopping && (switchRequest == null || !switchRequest.isCancelled()));
     }
 
     private void setFormEnabled(boolean enabled) {

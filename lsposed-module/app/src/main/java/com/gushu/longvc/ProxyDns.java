@@ -21,6 +21,18 @@ enum ProxyDns {
         return probe ? new ProxyDns[]{SYSTEM, CLOUDFLARE, GOOGLE} : new ProxyDns[]{SYSTEM};
     }
 
+    ProxyDns[] attempts(boolean hostname, boolean probe, ProxyDns preferred) {
+        ProxyDns[] ordered = attempts(hostname, probe);
+        for (int i = 1; i < ordered.length; i++) {
+            if (ordered[i] == preferred) {
+                System.arraycopy(ordered, 0, ordered, 1, i);
+                ordered[0] = preferred;
+                break;
+            }
+        }
+        return ordered;
+    }
+
     static boolean retryable(String outcome) {
         // A resolver can stall or return an address that cannot be reached.
         // Authentication, certificate and controller errors are terminal.
