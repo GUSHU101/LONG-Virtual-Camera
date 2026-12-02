@@ -32,10 +32,14 @@ def proxyStageScript = rootProject.file("../.github/scripts/stage-proxy-core.py"
 def proxyLauncher = file("src/main/proxy/longvc-proxy.sh")
 def proxyRouteChecker = file("src/main/proxy/route-check.awk")
 def proxyFirewallChecker = file("src/main/proxy/firewall-check.awk")
+def proxyTimezoneControl = file("src/main/proxy/timezone.sh")
+def proxyLocaleSource = file("src/main/proxy/RegionLocale.java")
 def proxyCache = rootProject.file("../build/proxy-core")
+def proxySdk = androidComponents.sdkComponents
 
 tasks.register("prepareProxyAssets") {
-    inputs.files(proxyStageScript, proxyLauncher, proxyRouteChecker, proxyFirewallChecker, rootProject.file("../LICENSE"))
+    inputs.files(proxyStageScript, proxyLauncher, proxyRouteChecker, proxyFirewallChecker,
+            proxyTimezoneControl, proxyLocaleSource, rootProject.file("../LICENSE"))
     outputs.dir(generatedProxyAssetsDir)
     doLast {
         File output = new File(generatedProxyAssetsDir, "proxy/arm64-v8a")
@@ -43,11 +47,33 @@ tasks.register("prepareProxyAssets") {
         providers.exec {
             commandLine python, proxyStageScript, proxyCache, output
         }.result.get().assertNormalExitValue()
+        File localeClasses = new File(temporaryDir, "classes")
+        File localeDex = new File(temporaryDir, "dex")
+        localeClasses.mkdirs()
+        localeDex.mkdirs()
+        File javaBin = new File(System.getProperty("java.home"), "bin")
+        File platform = proxySdk.bootClasspath.get().find { it.asFile.name == "android.jar" }.asFile
+        File d8 = new File(proxySdk.sdkDirectory.get().asFile, "build-tools/${android.buildToolsVersion}/lib/d8.jar")
+        providers.exec {
+            commandLine new File(javaBin, "javac"), "--release", "10", "-cp", platform,
+                    "-d", localeClasses, proxyLocaleSource
+        }.result.get().assertNormalExitValue()
+        providers.exec {
+            commandLine new File(javaBin, "java"), "-cp", d8, "com.android.tools.r8.D8", "--min-api", "27",
+                    "--lib", platform, "--output", localeDex,
+                    new File(localeClasses, "com/gushu/longvc/proxy/RegionLocale.class")
+        }.result.get().assertNormalExitValue()
+        File localeAsset = new File(output, "region-locale.dex")
+        localeAsset.bytes = new File(localeDex, "classes.dex").bytes
+        String localeHash = MessageDigest.getInstance("SHA-256").digest(localeAsset.bytes).encodeHex().toString()
         String launcher = proxyLauncher.getText("UTF-8")
         String checker = proxyRouteChecker.getText("UTF-8").stripTrailing()
         String firewallChecker = proxyFirewallChecker.getText("UTF-8").stripTrailing()
+        String timezoneControl = proxyTimezoneControl.getText("UTF-8").stripTrailing()
         new File(output, "longvc-proxy.sh").setText(launcher.replace("# LONGVC_ROUTE_CHECKER", checker)
-                .replace("# LONGVC_FIREWALL_CHECKER", firewallChecker), "UTF-8")
+                .replace("# LONGVC_FIREWALL_CHECKER", firewallChecker)
+                .replace("# LONGVC_TIMEZONE_CONTROL", timezoneControl)
+                .replace("@REGION_LOCALE_SHA256@", localeHash), "UTF-8")
     }
 }
 

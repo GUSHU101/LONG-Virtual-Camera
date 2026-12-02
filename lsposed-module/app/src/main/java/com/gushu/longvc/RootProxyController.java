@@ -24,10 +24,31 @@ final class RootProxyController {
     }
     enum StartupBlocker { NONE, TUN, REDIRECT, UNKNOWN }
 
+    record TimezoneStatus(boolean enabled, String state, String id) {
+        private static final TimezoneStatus OFF = new TimezoneStatus(false, "", "");
+
+        static TimezoneStatus read(RootShell.Result result, String prefix) {
+            String state = "";
+            String zone = "";
+            for (String line : result.output.split("\\R")) {
+                if (line.matches(prefix + "_state=[a-z_]{1,32}")) {
+                    state = line.substring(prefix.length() + "_state=".length());
+                }
+                if (line.startsWith(prefix + "_id=")) {
+                    String id = line.substring(prefix.length() + "_id=".length());
+                    if (id.matches("[A-Za-z0-9_+/-]{1,80}")) zone = id;
+                }
+            }
+            return new TimezoneStatus(result.hasLine(prefix + "_enabled=1"), state, zone);
+        }
+    }
+
     record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location,
-                       StartupBlocker startupBlocker, String blockerDetail) {
+                       StartupBlocker startupBlocker, String blockerDetail, TimezoneStatus timezone,
+                       TimezoneStatus locale) {
         Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
-            this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN, "");
+            this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN, "",
+                    TimezoneStatus.OFF, TimezoneStatus.OFF);
         }
         Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null, null); }
     }
@@ -37,6 +58,8 @@ final class RootProxyController {
     private static final String ASSETS = "proxy/arm64-v8a/";
     private static final String SCRIPT = "longvc-proxy.sh";
     private static final String BINARY = "sing-box";
+    static final String TIMEZONE_BOOT_PREFS = "proxy_timezone";
+    static final String TIMEZONE_BOOT_ENABLED = "recover_on_boot";
     private static final String TRUSTED = RootShell.TRUSTED_STORAGE + "trusted_dir /data/cr && trusted_dir " + DIR;
     private static final Object LIFECYCLE = new Object();
     private static final Object RECOVERY = new Object();
@@ -61,17 +84,8 @@ final class RootProxyController {
 
     String start(ProxyProfile profile, String url, boolean monitor, long generation) throws Exception {
         synchronized (LIFECYCLE) {
-            if (stopping || generation != GENERATION.get()) return "cancelled";
-            String controller = install();
-            String fence = readFence();
-            if (fence == null) return "unknown";
-            if (stopping || generation != GENERATION.get()) return "cancelled";
-            String result = tryGatewayDns(profile, !url.isEmpty(), generation, resolver -> {
-                byte[] config = (url + "\n" + (url.isEmpty() ? "" : profile.config(false, resolver)) + "\n"
-                        + profile.config(true, resolver)).getBytes(StandardCharsets.UTF_8);
-                return new Observation(invoke(controller, "start " + fence + (monitor ? " monitor" : " manual"), config), 0, false);
-            }).code();
-            if ("timeout".equals(result) || "unknown".equals(result)) {
+            String result = startNode(new ProxyProfileStore.Saved(profile, url, monitor), generation, null);
+            if (("timeout".equals(result) || "unknown".equals(result)) && generation == GENERATION.get()) {
                 return switch (stop()) {
                     case "stopped" -> "start_recovered";
                     case "stop_pending" -> "stop_pending";
@@ -80,6 +94,94 @@ final class RootProxyController {
             }
             return result;
         }
+    }
+
+    String switchNode(ProxyProfileStore.Saved candidate, long generation) throws Exception {
+        synchronized (LIFECYCLE) {
+            if (stopping || generation != GENERATION.get()) return "cancelled";
+            RootShell.Result current = inspectResult("status session", null);
+            String session = sessionId(current);
+            if (session == null) {
+                if ("stopped".equals(resultCode(current))) {
+                    return start(candidate.profile(), candidate.url(), candidate.monitor(), generation);
+                }
+                return "switch_unavailable";
+            }
+
+            ProxyProfileStore.Active previous = new ProxyProfileStore(context).active();
+            if (previous == null || !session.equals(previous.session())) return "switch_unavailable";
+            String fence = readFence();
+            if (fence == null) return "switch_unavailable";
+            if (!candidate.url().isEmpty()) {
+                String preflight = test(candidate.profile(), candidate.url(), generation);
+                if ("cancelled".equals(preflight)) return preflight;
+                if (!preflight.startsWith("response")) return "switch_preflight_failed";
+            }
+            if (stopping || generation != GENERATION.get()) return "cancelled";
+            String stopped = inspect("switch-stop " + fence + " " + session, null);
+            if (!"stopped".equals(stopped)) return stopped;
+
+            String result;
+            try {
+                result = startNode(candidate, generation, fence);
+            } catch (InterruptedException interrupted) {
+                throw interrupted;
+            } catch (Exception failure) {
+                result = "unknown";
+            }
+            if (started(result)) return "switched";
+            if (stopping || generation != GENERATION.get() || "cancelled".equals(result)) return "cancelled";
+            if (uncertainStart(result)) {
+                RootShell.Result observed = inspectResult("status session", null);
+                if (!"stopped".equals(resultCode(observed))) return "recovery_unverified";
+            }
+            String restored = startNode(previous.node(), generation, fence);
+            if ("cancelled".equals(restored)) return restored;
+            return started(restored) ? "switch_restored" : "switch_restore_failed";
+        }
+    }
+
+    private String startNode(ProxyProfileStore.Saved node, long generation, String originalFence) throws Exception {
+        if (stopping || generation != GENERATION.get()) return "cancelled";
+        String controller = install();
+        String fence = originalFence == null ? readFence() : originalFence;
+        if (fence == null) return "unknown";
+        ProxyProfile profile = node.profile();
+        return tryGatewayDns(profile, !node.url().isEmpty(), generation, resolver -> {
+            byte[] config = (node.url() + "\n" + (node.url().isEmpty() ? "" : profile.config(false, resolver)) + "\n"
+                    + profile.config(true, resolver)).getBytes(StandardCharsets.UTF_8);
+            RootShell.Result response = invokeResult(controller, "start " + fence
+                    + (node.monitor() ? " monitor" : " manual"), config);
+            String code = resultCode(response);
+            if (started(code) && !stopping && generation == GENERATION.get()) {
+                String session = sessionId(response);
+                if (session == null) return new Observation("routed_without_snapshot", 0, false);
+                try {
+                    new ProxyProfileStore(context).saveActive(session, node);
+                } catch (Exception failure) {
+                    return new Observation("routed_without_snapshot", 0, false);
+                }
+            }
+            return new Observation(code, 0, false);
+        }).code();
+    }
+
+    private static boolean started(String code) {
+        return "routed".equals(code) || code.startsWith("verified") || "routed_without_snapshot".equals(code);
+    }
+
+    private static boolean uncertainStart(String code) {
+        return "timeout".equals(code) || "unknown".equals(code) || "busy".equals(code)
+                || "already_running".equals(code) || "recovery_unverified".equals(code);
+    }
+
+    private static String sessionId(RootShell.Result result) {
+        for (String line : result.output.split("\\R")) {
+            if (line.matches("proxy_session=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+                return line.substring("proxy_session=".length());
+            }
+        }
+        return null;
     }
 
     String stop() throws Exception {
@@ -93,7 +195,15 @@ final class RootProxyController {
                 // The APK contains the entire controller. Recovery can execute
                 // it directly even when the installed controller is outdated.
                 try (InputStream input = context.getAssets().open(ASSETS + SCRIPT)) {
-                    return resultCode(shell.stream(command, input, 24));
+                    String result = resultCode(shell.stream(command, input, 30));
+                    if ("stopped".equals(result)) {
+                        try {
+                            new ProxyProfileStore(context).clearActive();
+                        } catch (IOException ignored) {
+                            // A stale snapshot cannot match a later session.
+                        }
+                    }
+                    return result;
                 }
             } finally {
                 stopping = false;
@@ -103,6 +213,11 @@ final class RootProxyController {
 
     Observation status() throws Exception {
         RootShell.Result result = inspectResult("status blockers", null);
+        if (result.hasLine("proxy_timezone_recovery_needed=1")) {
+            stageRegionLocale();
+            inspect("timezone recover", null);
+            result = inspectResult("status blockers", null);
+        }
         long healthSeconds = 0;
         for (String line : result.output.split("\\R")) {
             if (line.matches("proxy_health_at=[0-9]{1,12}")) {
@@ -117,7 +232,47 @@ final class RootProxyController {
             else if (result.hasLine("proxy_blocker=none")) blocker = StartupBlocker.NONE;
         }
         return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker,
-                blockerDetail(result, blocker));
+                blockerDetail(result, blocker), TimezoneStatus.read(result, "proxy_timezone"),
+                TimezoneStatus.read(result, "proxy_locale"));
+    }
+
+    String setTimezoneFollow(boolean enabled) throws Exception {
+        return setRegionFollow("timezone", enabled);
+    }
+
+    String setLocaleFollow(boolean enabled) throws Exception {
+        return setRegionFollow("locale", enabled);
+    }
+
+    private String setRegionFollow(String action, boolean enabled) throws Exception {
+        synchronized (LIFECYCLE) {
+            if (stopping) return "cancelled";
+            if (enabled) {
+                prepareDirectory();
+                // A reboot between committing the root option and returning
+                // to the UI must still be able to restore an active lease.
+                if (!context.getSharedPreferences(TIMEZONE_BOOT_PREFS, Context.MODE_PRIVATE)
+                        .edit().putBoolean(TIMEZONE_BOOT_ENABLED, true).commit()) return "timezone_apply_failed";
+            }
+            if ("locale".equals(action) && enabled) stageRegionLocale();
+            String result = enabled ? invoke(stageController(), action + " on", null)
+                    : inspect(action + " off", null);
+            if (!enabled && ("timezone_off".equals(result) || "stopped".equals(result))) {
+                return "timezone_off";
+            }
+            return result;
+        }
+    }
+
+    private void stageRegionLocale() throws IOException, InterruptedException, NoSuchAlgorithmException {
+        String file = "region-locale.dex";
+        String digest = assetDigest(file);
+        stage(file, "region-locale-" + digest + ".dex", digest);
+    }
+
+    void recoverTimezoneAfterBoot() throws Exception {
+        if (shell.execute(TRUSTED + " && [ -f " + DIR + "/locale.lease ]", 3).ok()) stageRegionLocale();
+        inspect("timezone recover", null);
     }
 
     private static String blockerDetail(RootShell.Result result, StartupBlocker blocker) {
@@ -125,7 +280,8 @@ final class RootProxyController {
             boolean valid = switch (blocker) {
                 case TUN -> line.matches("proxy_blocker_detail=tun [A-Za-z0-9_.-]{1,15}");
                 case REDIRECT -> line.equals("proxy_blocker_detail=nftables") || line.matches(
-                        "proxy_blocker_detail=ipv[46] [a-z0-9_]{1,16} [A-Za-z0-9_.:-]{1,32} [A-Za-z0-9_.:-]{1,32} (TPROXY|REDIRECT)");
+                        "proxy_blocker_detail=ipv[46] [a-z0-9_]{1,16} [A-Za-z0-9_.:-]{1,32} [A-Za-z0-9_.:-]{1,32} (TPROXY|REDIRECT)")
+                        || line.matches("proxy_blocker_detail=nftables [a-z0-9]{1,8}( [A-Za-z0-9_.:-]{1,32}){3} (tproxy|redirect)");
                 default -> false;
             };
             if (valid) return line.substring("proxy_blocker_detail=".length());
@@ -290,7 +446,10 @@ final class RootProxyController {
         String path = DIR + "/controller-" + sha + ".sh";
         String command = TRUSTED + " || exit 1; "
                 + verify(path, sha) + " || exit 1; exec sh " + path + " " + action;
-        if (input == null) return shell.execute(command, action.startsWith("location ") ? 26 : 20);
+        if (input == null) {
+            return shell.execute(command, action.startsWith("switch-stop ") ? 30 :
+                    action.startsWith("location ") ? 26 : 20);
+        }
         int seconds = 24;
         if (action.startsWith("start ")) seconds = 58;
         else if (action.startsWith("verify ")) seconds = 34;
@@ -311,10 +470,15 @@ final class RootProxyController {
         return "unknown";
     }
 
-    private String install() throws Exception {
+    private void prepareDirectory() throws IOException, InterruptedException {
         String prepare = RootShell.TRUSTED_STORAGE
                 + "ensure_trusted_dir /data/cr 711 && ensure_trusted_dir " + DIR + " 700";
         if (!shell.execute(prepare, 12).ok()) throw new IOException("proxy_storage");
+    }
+
+    private String install() throws Exception {
+        prepareDirectory();
+        if (shell.execute(TRUSTED + " && [ -f " + DIR + "/locale.enabled ]", 5).ok()) stageRegionLocale();
         String coreDigest;
         try (BufferedReader input = new BufferedReader(new InputStreamReader(
                 context.getAssets().open(ASSETS + BINARY + ".sha256"), StandardCharsets.US_ASCII))) {
@@ -340,7 +504,7 @@ final class RootProxyController {
                 + "[ \"$(readlink \"$executable\" 2>/dev/null)\" != " + target + " ] || exit 1; done; " : "";
         String write = "set -eu; " + TRUSTED + " || exit 1; umask 077; "
                 + "trap 'rm -f -- " + temp + "' EXIT; cat > " + temp + "; " + verify(temp, expected) + " || exit 1"
-                + "; chmod 700 " + temp + "; " + coreLock
+                + "; chmod " + (asset.endsWith(".dex") ? "400 " : "700 ") + temp + "; " + coreLock
                 + "if " + verify(target, expected) + "; then exit 0; fi; "
                 + runningGuard + "mv -f -- " + temp + " " + target;
         try (InputStream input = context.getAssets().open(ASSETS + asset)) {

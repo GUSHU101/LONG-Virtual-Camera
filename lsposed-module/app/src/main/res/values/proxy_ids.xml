@@ -8,6 +8,10 @@
     <item name="proxy_location_status" type="id" />
     <item name="proxy_location_coordinates" type="id" />
     <item name="proxy_location_copy" type="id" />
+    <item name="proxy_timezone_enable" type="id" />
+    <item name="proxy_timezone_status" type="id" />
+    <item name="proxy_locale_enable" type="id" />
+    <item name="proxy_locale_status" type="id" />
     <item name="proxy_protocol_field" type="id" />
     <item name="proxy_gateway_dns_field" type="id" />
     <item name="proxy_host_field" type="id" />

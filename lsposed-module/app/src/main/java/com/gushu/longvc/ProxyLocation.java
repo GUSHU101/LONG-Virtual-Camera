@@ -5,12 +5,13 @@ import org.json.JSONObject;
 import org.json.JSONTokener;
 
 import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 
-record ProxyLocation(double latitude, double longitude, String area, int accuracyKm) {
+record ProxyLocation(double latitude, double longitude, String area, int accuracyKm, String timeZone) {
     static ProxyLocation parse(String encoded) throws JSONException {
         if (encoded.isEmpty() || encoded.length() > 5464) throw new IllegalArgumentException("Location size");
         byte[] bytes = Base64.getDecoder().decode(encoded);
@@ -34,7 +35,13 @@ record ProxyLocation(double latitude, double longitude, String area, int accurac
             }
         }
         int accuracy = row.optInt("accuracy", 0);
-        return new ProxyLocation(latitude, longitude, String.join(" · ", parts), accuracy > 0 && accuracy <= 20_000 ? accuracy : 0);
+        String zone = row.optString("timezone", "");
+        return new ProxyLocation(latitude, longitude, String.join(" · ", parts),
+                accuracy > 0 && accuracy <= 20_000 ? accuracy : 0, validTimeZone(zone) ? zone : "");
+    }
+
+    static boolean validTimeZone(String zone) {
+        return !zone.isEmpty() && zone.length() < 40 && ZoneId.getAvailableZoneIds().contains(zone);
     }
 
     String coordinates() { return String.format(Locale.ROOT, "%.5f, %.5f", latitude, longitude); }

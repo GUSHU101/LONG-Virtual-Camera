@@ -318,9 +318,17 @@ stop_core() {
             sleep 0.25
             count=$((count + 1))
         done
-        running && return 1
+        if running; then
+            timezone_restore || true
+            locale_restore || true
+            return 1
+        fi
     fi
-    restore_routes
+    route_result=0
+    restore_routes || route_result=$?
+    timezone_restore || true
+    locale_restore || true
+    return "$route_result"
 }
 
 signal_core() {
@@ -518,14 +526,26 @@ location_tun_ready() {
     current_session && [ "$(cat start.epoch 2>/dev/null)" = "$operation_fence" ] && running && route_ready
 }
 
+fetch_tun_location() {
+    write_tun_probe_config https || { reason=io; return 1; }
+    if location_probe tun-check; then return 0; fi
+    case "$reason" in
+        dns_failed|connection_failed|probe_timeout) ;;
+        *) return 1 ;;
+    esac
+    cancelled && { reason=cancelled; return 1; }
+    location_tun_ready || { reason=location_route_changed; return 1; }
+    write_tun_probe_config system || { reason=io; return 1; }
+    location_probe tun-check
+}
+
 lookup_location() {
     case "$1" in
         tun)
             location_tun_ready || fail location_route_unverified
             location_session=$session
-            write_tun_probe_config https || fail io
             fetched=0
-            location_probe tun-check || fetched=1
+            fetch_tun_location || fetched=1
             cancelled && fail cancelled
             location_tun_ready && [ "$session" = "$location_session" ] || fail location_route_changed
             [ "$fetched" -eq 0 ] || fail "$reason"
@@ -561,6 +581,8 @@ record_health() {
     printf '%s %s\n' "$1" "$(date +%s)" > "$HEALTH.tmp" && mv -f -- "$HEALTH.tmp" "$HEALTH"
 }
 
+# LONGVC_TIMEZONE_CONTROL
+
 [ "$(id -u)" = 0 ] || fail no_root
 action=${1:-}
 if [ "$action" = fence ]; then fence; exit 0; fi
@@ -572,6 +594,10 @@ fi
 for tool in timeout flock ip awk sort sha256sum; do
     command -v "$tool" >/dev/null || fail unsupported
 done
+if [ "$action" = timezone-watch ]; then
+    timezone_watch "${2:-}" "${3:-}"
+    exit 0
+fi
 if [ "$action" = watch ]; then
     next_health=0
     health_tick=0
@@ -645,12 +671,14 @@ if [ "$action" != status ] && [ "$action" != location ]; then
 fi
 case "$action" in
     status)
+        timezone_status
         if current_session && [ -f start.epoch ] && [ "$(fence)" != "$(cat start.epoch 2>/dev/null)" ]; then
             recovery=$(cat last_recovery 2>/dev/null || true)
             case "$recovery" in recovery_retrying|recovery_unverified) echo "proxy=$recovery" ;; *) echo proxy=stop_pending ;; esac
             exit 0
         fi
         if running; then
+            if [ "${2:-}" = session ] && current_session; then printf 'proxy_session=%s\n' "$session"; fi
             if route_ready; then
                 if policy_overrides; then echo proxy_policy=partial; fi
                 health_state
@@ -674,6 +702,7 @@ case "$action" in
         fi
         ;;
     start)
+        timezone_recover_if_inactive || true
         operation_fence=${2:-$(fence)}
         cancelled && fail cancelled
         running && fail already_running
@@ -760,6 +789,8 @@ case "$action" in
                     stop_core || fail recovery_unverified
                     fail io
                 fi
+                start_timezone_watch
+                printf 'proxy_session=%s\n' "$token"
                 if [ -n "$url" ]; then echo proxy=verified; else echo proxy=routed; fi
                 exit 0
             fi
@@ -776,6 +807,59 @@ case "$action" in
         stop_core || fail recovery_unverified
         rm -f -- last_recovery
         echo proxy=stopped
+        ;;
+    switch-stop)
+        operation_fence=${2:-}
+        cancelled && fail cancelled
+        current_session && [ "$session" = "${3:-}" ] && running || fail switch_unavailable
+        stop_core || fail recovery_unverified
+        echo proxy=stopped
+        ;;
+    timezone)
+        case "${2:-}" in
+            on)
+                if [ ! -f "$TZ_SWITCH" ]; then
+                    revision=$(cat /proc/sys/kernel/random/uuid) || fail timezone_apply_failed
+                    printf '%s\n' "$revision" > "$TZ_SWITCH.tmp" &&
+                        mv -f -- "$TZ_SWITCH.tmp" "$TZ_SWITCH" || fail timezone_apply_failed
+                    timezone_state waiting
+                fi
+                start_timezone_watch
+                echo proxy=timezone_on
+                ;;
+            off)
+                rm -f -- "$TZ_SWITCH" || fail timezone_restore_failed
+                timezone_restore || fail timezone_restore_failed
+                rm -f -- "$TZ_STATUS"
+                echo proxy=timezone_off
+                ;;
+            recover)
+                timezone_recover_if_inactive || fail timezone_restore_failed
+                echo proxy=timezone_checked
+                ;;
+            *) fail invalid_configuration ;;
+        esac
+        ;;
+    locale)
+        case "${2:-}" in
+            on)
+                if [ ! -f "$LOCALE_SWITCH" ]; then
+                    revision=$(cat /proc/sys/kernel/random/uuid) || fail timezone_apply_failed
+                    printf '%s\n' "$revision" > "$LOCALE_SWITCH.tmp" &&
+                        mv -f -- "$LOCALE_SWITCH.tmp" "$LOCALE_SWITCH" || fail timezone_apply_failed
+                    locale_state waiting
+                fi
+                start_timezone_watch
+                echo proxy=timezone_on
+                ;;
+            off)
+                rm -f -- "$LOCALE_SWITCH" || fail timezone_restore_failed
+                locale_restore || fail timezone_restore_failed
+                rm -f -- "$LOCALE_STATUS"
+                echo proxy=timezone_off
+                ;;
+            *) fail invalid_configuration ;;
+        esac
         ;;
     test|verify|download|location)
         if [ "$action" = test ] || [ "$action" = verify ]; then

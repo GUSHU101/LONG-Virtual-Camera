@@ -11,7 +11,9 @@ sed -e "s|/data/cr/proxy|$root|g" \
     sed -e '/# LONGVC_ROUTE_CHECKER/r lsposed-module/app/src/main/proxy/route-check.awk' \
         -e '/# LONGVC_ROUTE_CHECKER/d' \
         -e '/# LONGVC_FIREWALL_CHECKER/r lsposed-module/app/src/main/proxy/firewall-check.awk' \
-        -e '/# LONGVC_FIREWALL_CHECKER/d' > "$root/control.sh"
+        -e '/# LONGVC_FIREWALL_CHECKER/d' \
+        -e '/# LONGVC_TIMEZONE_CONTROL/r lsposed-module/app/src/main/proxy/timezone.sh' \
+        -e '/# LONGVC_TIMEZONE_CONTROL/d' > "$root/control.sh"
 
 cat > "$root/bin/id" <<'SH'
 #!/bin/sh
@@ -314,6 +316,10 @@ printf 'recovery_retrying\n' > "$root/last_recovery"
 [[ $(NETWORK=ready control status) == proxy=recovery_retrying ]]
 rm "$root/start.epoch" "$root/last_recovery"
 printf '%s\n' "$fence" > "$root/start.epoch"
+[[ $(NETWORK=ready control status session) == $'proxy_session=test-session\nproxy=routed' ]]
+[[ $(NETWORK=ready control switch-stop "$fence" other-session || true) == proxy=switch_unavailable ]]
+[[ $(NETWORK=ready control switch-stop stale test-session || true) == proxy=cancelled ]]
+[[ $(NETWORK=ready control status) == proxy=routed ]]
 [[ $(NETWORK=ready LOCATION_CASE=tun control location "$fence" tun) == "proxy_location=$expected"$'\n'proxy=located ]]
 [[ $(printf '{}' | NETWORK=ready LOCATION_CASE=valid control location "$fence" profile || true) == proxy=location_route_changed ]]
 [[ $(NETWORK=partial LOCATION_CASE=tun control location "$fence" tun || true) == proxy=location_route_unverified ]]
