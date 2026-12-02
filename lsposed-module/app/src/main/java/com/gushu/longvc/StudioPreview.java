@@ -251,6 +251,8 @@ final class StudioPreview {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         mount(panel, display);
         try {
+            // Report a broken native library here before Media3 starts its loader thread.
+            System.loadLibrary("rtmp-jni");
             stream = new ExoPlayer.Builder(activity).build();
             stream.setTrackSelectionParameters(stream.getTrackSelectionParameters().buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build());

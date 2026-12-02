@@ -15,7 +15,7 @@ PROJECT = "LibRtmp-Client-for-Android"
 REPO = f"https://github.com/ant-media/{PROJECT}"
 SOURCE = f"https://codeload.github.com/ant-media/{PROJECT}/zip/{COMMIT}"
 DIGEST = "2dc71ded3ac2eceeab74625471095abe4afe4f335236a3edd0465bb1cdc94552"
-NATIVE_FILES = ("librtmp-jni.c", "librtmp/amf.c", "librtmp/hashswf.c",
+NATIVE_FILES = ("librtmp-jni.c", "flvmuxer/xiecc_rtmp.c", "librtmp/amf.c", "librtmp/hashswf.c",
                 "librtmp/log.c", "librtmp/parseurl.c", "librtmp/rtmp.c")
 
 
@@ -76,8 +76,10 @@ def stage(sdk: Path, cache: Path, work: Path, output: Path) -> None:
     library.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run([
         compiler, "--target=aarch64-linux-android27", "-shared", "-O2", "-fPIC", "-DNO_CRYPTO",
-        "-I", native / "librtmp", "-Wl,-soname,librtmp-jni.so", "-Wl,-z,max-page-size=16384",
-        "-Wl,-z,common-page-size=16384", "-Wl,-s", "-o", library, *(native / name for name in NATIVE_FILES), "-llog",
+        "-include", "string.h", "-I", native / "librtmp",
+        "-Wl,-soname,librtmp-jni.so", "-Wl,-z,max-page-size=16384",
+        "-Wl,-z,common-page-size=16384", "-Wl,--no-undefined", "-Wl,-s",
+        "-o", library, *(native / name for name in NATIVE_FILES), "-llog",
     ], check=True)
 
 
