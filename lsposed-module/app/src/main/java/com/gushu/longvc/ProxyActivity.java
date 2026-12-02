@@ -9,7 +9,6 @@ import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
-import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
@@ -204,11 +203,7 @@ public final class ProxyActivity extends Activity {
 
     @Override
     protected void attachBaseContext(Context base) {
-        Configuration configuration = new Configuration(base.getResources().getConfiguration());
-        boolean light = base.getSharedPreferences("studio_appearance", MODE_PRIVATE).getBoolean("light", false);
-        configuration.uiMode = (configuration.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
-                | (light ? Configuration.UI_MODE_NIGHT_NO : Configuration.UI_MODE_NIGHT_YES);
-        super.attachBaseContext(base.createConfigurationContext(configuration));
+        super.attachBaseContext(LongVcApplication.themedContext(base));
     }
 
     @Override

@@ -62,8 +62,18 @@ def verify(apk: Path) -> None:
             raise ValueError("Missing sing-box license")
         if b"https://github.com/SagerNet/sing-box/tree/" not in archive.read(proxy + "SOURCE"):
             raise ValueError("Missing sing-box source information")
+        catalog = "assets/device-catalog/"
+        bundled = sorted(name.removeprefix(catalog) for name in archive.namelist()
+                         if name.startswith(catalog) and not name.endswith("/"))
+        if bundled != ["LICENSE-MIT", "catalog.json"]:
+            raise ValueError("APK device catalog is incomplete")
+        catalog_source = (Path(__file__).resolve().parents[1]
+                          / "lsposed-module/app/src/main/assets/device-catalog")
+        for name in bundled:
+            if archive.read(catalog + name) != (catalog_source / name).read_bytes():
+                raise ValueError(f"Packaged device catalog differs from source: {name}")
 
 
 if __name__ == "__main__":
     verify(Path(sys.argv[1]))
-    print("APK scope, camera and proxy ARM64 payloads, and SHA-256 manifests verified")
+    print("APK scope, ARM64 payloads, SHA-256 manifests, and offline device catalog verified")

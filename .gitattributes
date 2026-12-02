@@ -5,6 +5,7 @@ lsposed-module/**/*.sh text eol=lf
 lsposed-module/**/*.awk text eol=lf
 lsposed-module/**/*.gradle text eol=lf
 lsposed-module/**/META-INF/xposed/* text eol=lf
+lsposed-module/app/src/main/assets/device-catalog/* text eol=lf
 .github/workflows/*.yml text eol=lf
 .github/actions/**/action.yml text eol=lf
 .github/scripts/*.sh text eol=lf

@@ -1,6 +1,8 @@
 package com.gushu.longvc;
 
 import android.app.Application;
+import android.content.Context;
+import android.content.res.Configuration;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -14,6 +16,17 @@ import io.github.libxposed.service.XposedServiceHelper;
 
 public final class LongVcApplication extends Application
         implements XposedServiceHelper.OnServiceListener {
+    static final String APPEARANCE = "studio_appearance";
+    static final String LIGHT_THEME = "light";
+
+    static Context themedContext(Context base) {
+        Configuration configuration = new Configuration(base.getResources().getConfiguration());
+        boolean light = base.getSharedPreferences(APPEARANCE, MODE_PRIVATE).getBoolean(LIGHT_THEME, false);
+        configuration.uiMode = (configuration.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                | (light ? Configuration.UI_MODE_NIGHT_NO : Configuration.UI_MODE_NIGHT_YES);
+        return base.createConfigurationContext(configuration);
+    }
+
     interface ServiceStateListener {
         void onServiceStateChanged(XposedService service);
     }

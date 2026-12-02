@@ -27,3 +27,10 @@ sing-box - https://github.com/SagerNet/sing-box/tree/v1.14.6
   Original license: GNU GPL v3.0 or later. License and source information
   are included beside the executable in APK assets/proxy/arm64-v8a/.
   Source archive: https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.6.tar.gz
+
+Device Faker Config - https://github.com/Seyud/device_faker_config
+  Copyright (c) 2025-2026 Seyud.
+  Catalog derived from commit c42b6b646664f9c98a268619d3e2aabfc166398b.
+  The offline Android catalog includes the manufacturer, brand, model, market
+  name, and device codename from the upstream non-Apple templates. The MIT
+  license is included beside the catalog in APK assets/device-catalog/.

@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -41,8 +40,6 @@ public final class MainActivity extends Activity
     private static final String OBS_AUDIO_DRAFT = "obs_audio_draft";
     private static final String VISUAL_CHOICE = "visual_choice";
     private static final String OBS_AUDIO_ONLY = "obs_audio_only";
-    private static final String APPEARANCE = "studio_appearance";
-    private static final String LIGHT = "light";
     private static final long STATUS_MAX_AGE_MS = 15_000L;
 
     private enum VisualChoice {
@@ -109,11 +106,7 @@ public final class MainActivity extends Activity
 
     @Override
     protected void attachBaseContext(Context base) {
-        Configuration configuration = new Configuration(base.getResources().getConfiguration());
-        boolean light = base.getSharedPreferences(APPEARANCE, MODE_PRIVATE).getBoolean(LIGHT, false);
-        configuration.uiMode = (configuration.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
-                | (light ? Configuration.UI_MODE_NIGHT_NO : Configuration.UI_MODE_NIGHT_YES);
-        super.attachBaseContext(base.createConfigurationContext(configuration));
+        super.attachBaseContext(LongVcApplication.themedContext(base));
     }
 
     @Override
@@ -418,13 +411,13 @@ public final class MainActivity extends Activity
     }
 
     private void bindSettings() {
-        SharedPreferences appearance = getSharedPreferences(APPEARANCE, MODE_PRIVATE);
-        boolean light = appearance.getBoolean(LIGHT, false);
+        SharedPreferences appearance = getSharedPreferences(LongVcApplication.APPEARANCE, MODE_PRIVATE);
+        boolean light = appearance.getBoolean(LongVcApplication.LIGHT_THEME, false);
         TextView themeValue = findViewById(R.id.theme_value);
         themeValue.setText(light ? R.string.theme_light : R.string.theme_dark);
         View.OnClickListener changeTheme = view -> {
             if (busy || emergencyBusy) return;
-            appearance.edit().putBoolean(LIGHT, !light).apply();
+            appearance.edit().putBoolean(LongVcApplication.LIGHT_THEME, !light).apply();
             recreate();
         };
         findViewById(R.id.change_theme).setOnClickListener(changeTheme);
@@ -437,6 +430,8 @@ public final class MainActivity extends Activity
                 view -> dashboard.openDiagnosticsAt(R.id.events_card));
         findViewById(R.id.settings_proxy).setOnClickListener(
                 view -> startActivity(new Intent(this, ProxyActivity.class)));
+        findViewById(R.id.settings_device_catalog).setOnClickListener(
+                view -> startActivity(new Intent(this, DeviceCatalogActivity.class)));
         TextView version = findViewById(R.id.studio_version);
         try {
             version.setText(getString(R.string.studio_version,

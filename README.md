@@ -12,6 +12,12 @@ LONG Virtual Camera 是面向自有或明确授权测试设备的 Android ARM64 
 
 `system` 作用域用于激活模块。相机和音频替换由原生系统服务路径处理，覆盖范围取决于固件及实际使用的 CameraService、gralloc 和 Audio HAL 路径。
 
+## 离线机型目录
+
+打开「设置 → 离线机型目录」可查找安卓机型的品牌、厂商、型号、市场名称和设备代号。点「从全库随机抽取」可随机查看一条机型记录，详情支持复制型号。目录随 APK 打包，随机和搜索均可离线使用。
+
+数据来自 [Device Faker Config](https://github.com/Seyud/device_faker_config) 的固定版本，MIT 许可随 APK 分发。更新目录时，在本地检出目标上游提交，再用 Python 3.11 或更新版本执行 `python tools/import-device-catalog.py <上游仓库目录>`。构建 APK 直接使用仓库内的快照。
+
 ## Root 透明代理
 
 在手机 App 的「设置 → Root 透明代理」填写上游地址、端口和认证信息。上方的「本模块代理」开关控制 Root TUN，状态区会单独显示检测到的其他 TUN 接口或透明转发规则。同一行的「测速」可单独测试表单里填写的代理。一次测速通过该代理向 Cloudflare 下载 8 MB，并显示首字节耗时和本次平均下载速率。测试期间可点击「取消测速」。修改上游地址、认证或网关 DNS 后，测速结果会清空。
