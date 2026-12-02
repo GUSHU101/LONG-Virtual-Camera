@@ -11,9 +11,21 @@ import java.util.function.Consumer;
 final class StudioOperations {
     enum Effect { NONE, VIDEO_IMPORTED, IMAGE_IMPORTED, AUDIO_IMPORTED, OBS_SAVED, OBS_AUDIO_SELECTED, STOP_MEDIA }
 
-    record Request(String label, Effect effect, String document) {
+    enum Output { CAMERA, PHOTO, MICROPHONE }
+
+    record Toggle(Output output, boolean enable) {}
+
+    record Request(String label, Effect effect, String document, Toggle toggle) {
         Request(String label) {
             this(label, Effect.NONE, null);
+        }
+
+        Request(String label, Effect effect, String document) {
+            this(label, effect, document, null);
+        }
+
+        Request(String label, Toggle toggle) {
+            this(label, Effect.NONE, null, toggle);
         }
     }
 

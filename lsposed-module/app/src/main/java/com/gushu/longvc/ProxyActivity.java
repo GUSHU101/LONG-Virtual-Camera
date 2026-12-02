@@ -68,6 +68,7 @@ public final class ProxyActivity extends Activity {
     private LinearLayout diagnostics;
     private ScrollView page;
     private TextView routeStatus;
+    private TextView proxySwitchState;
     private TextView startupBlockerStatus;
     private TextView startupBlockerDetails;
     private TextView controlResult;
@@ -130,6 +131,8 @@ public final class ProxyActivity extends Activity {
     private boolean stopping;
     private boolean starting;
     private boolean proxyRunning;
+    private boolean proxyStateKnown;
+    private boolean connectionFailed;
     private boolean timezoneFollow;
     private boolean localeFollow;
     private boolean recoveryRequired;
@@ -340,7 +343,6 @@ public final class ProxyActivity extends Activity {
 
     private void buildControls(LinearLayout content) {
         LinearLayout controls = card(content, 0);
-        sectionHeading(controls, R.string.proxy_connection_heading);
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         proxySwitch = new Switch(this, null, 0, R.style.ControlSwitch);
@@ -359,6 +361,9 @@ public final class ProxyActivity extends Activity {
         speedParams.setMarginStart(dp(8));
         actions.addView(speed, speedParams);
         controls.addView(actions);
+        proxySwitchState = text(R.string.toggle_state_unknown, R.style.StatusField);
+        proxySwitchState.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        controls.addView(proxySwitchState);
         routeStatus = result(controls);
         routeStatus.setId(R.id.proxy_route_status);
         routeStatus.setText(R.string.proxy_idle);
@@ -910,6 +915,8 @@ public final class ProxyActivity extends Activity {
                     controlsReady = true;
                     String oldSession = connectedSession;
                     updateProxyState(observation.code());
+                    proxyStateKnown = observation.session() != null || "stopped".equals(observation.code())
+                            || "crash_recovered".equals(observation.code());
                     connectedSession = observation.session();
                     connectedNode = observation.activeNode();
                     String node = connectedNode == null ? getString(R.string.proxy_node_unidentified)
@@ -1215,6 +1222,7 @@ public final class ProxyActivity extends Activity {
         boolean connectionOperation = target == controlResult || starting;
         if (connectionOperation) {
             routeRevision++;
+            connectionFailed = false;
             startFailureStatus.setVisibility(View.GONE);
             invalidateExitLocation(locationIdle());
         }
@@ -1250,6 +1258,7 @@ public final class ProxyActivity extends Activity {
                     switchRequest = null;
                     lastStartBlocked = status.startsWith("competing_");
                     updateProxyState(status);
+                    connectionFailed = !recovery && !proxyRunning && !"cancelled".equals(status);
                     checkStatus();
                 }
                 setButtons(true);
@@ -1452,6 +1461,14 @@ public final class ProxyActivity extends Activity {
         showNodeSelection();
         applyNode.setEnabled(ready && proxyRunning && !recoveryRequired);
         proxySwitch.setEnabled(controlsReady && !stopping && (proxyRunning || (ready && !recoveryRequired)));
+        int connectionState = stopping ? R.string.toggle_state_stopping
+                : starting ? (proxyRunning ? R.string.proxy_switch_progress : R.string.toggle_state_starting)
+                : recoveryRequired ? R.string.proxy_recovery_state
+                : connectionFailed && !proxyRunning ? R.string.toggle_enable_failed
+                : !proxyStateKnown ? R.string.toggle_state_unknown
+                : proxyRunning ? R.string.toggle_state_on : R.string.toggle_state_off;
+        proxySwitchState.setText(connectionState);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) proxySwitch.setStateDescription(getString(connectionState));
         timezoneSwitch.setEnabled(ready && !starting && !stopping);
         localeSwitch.setEnabled(ready && !starting && !stopping);
         lookupLocation.setText(proxyRunning && (timezoneFollow || localeFollow)

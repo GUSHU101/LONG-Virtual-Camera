@@ -117,6 +117,7 @@
             <TextView
                 android:id="@+id/camera_status"
                 style="@style/BodyText"
+                android:accessibilityLiveRegion="polite"
                 android:text="@string/overview_unknown"
                 android:paddingBottom="@dimen/space_small" />
             <View
@@ -128,6 +129,7 @@
             <TextView
                 android:id="@+id/photo_status"
                 style="@style/BodyText"
+                android:accessibilityLiveRegion="polite"
                 android:text="@string/overview_unknown"
                 android:paddingBottom="@dimen/space_small" />
             <View
@@ -139,6 +141,7 @@
             <TextView
                 android:id="@+id/mic_status"
                 style="@style/BodyText"
+                android:accessibilityLiveRegion="polite"
                 android:text="@string/microphone_replace_hint" />
         </LinearLayout>
         <LinearLayout

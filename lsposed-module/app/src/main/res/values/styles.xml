@@ -69,8 +69,21 @@
         <item name="android:saveEnabled">false</item>
         <item name="android:gravity">center_vertical</item>
         <item name="android:switchPadding">@dimen/space_small</item>
+        <item name="android:switchMinWidth">58dp</item>
+        <item name="android:trackTint">@color/switch_track</item>
+        <item name="android:thumbTint">@color/surface_card</item>
+        <item name="android:showText">true</item>
+        <item name="android:textOn">@string/toggle_on_short</item>
+        <item name="android:textOff">@string/toggle_off_short</item>
+        <item name="android:switchTextAppearance">@style/ControlSwitchLabel</item>
         <item name="android:textColor">@color/control_label</item>
         <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="ControlSwitchLabel">
+        <item name="android:textColor">@color/ink</item>
+        <item name="android:textSize">12sp</item>
         <item name="android:textStyle">bold</item>
     </style>
 

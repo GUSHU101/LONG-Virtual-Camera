@@ -204,14 +204,17 @@ public final class MainActivity extends Activity
 
         cameraSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (!rendering) runToggle(button, checked,
+                    StudioOperations.Output.CAMERA,
                     RootController.Action.ARM_CAMERA, RootController.Action.DISARM_CAMERA);
         });
         photoSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (!rendering) runToggle(button, checked,
+                    StudioOperations.Output.PHOTO,
                     RootController.Action.ARM_PHOTO, RootController.Action.DISARM_PHOTO);
         });
         micSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (!rendering) runToggle(button, checked,
+                    StudioOperations.Output.MICROPHONE,
                     RootController.Action.ARM_MIC, RootController.Action.DISARM_MIC);
         });
         obsAudioSwitch.setOnCheckedChangeListener((button, checked) -> {
@@ -232,7 +235,8 @@ public final class MainActivity extends Activity
         selectImageButton.setOnClickListener(view -> selectDocument("image/*", PICK_IMAGE));
         selectAudioButton.setOnClickListener(view -> selectDocument("audio/*", PICK_AUDIO));
         phoneMicButton.setOnClickListener(view -> runToggle(
-                micSwitch, false, RootController.Action.ARM_MIC, RootController.Action.DISARM_MIC));
+                micSwitch, false, StudioOperations.Output.MICROPHONE,
+                RootController.Action.ARM_MIC, RootController.Action.DISARM_MIC));
         selectObsAudioButton.setOnClickListener(view -> {
             if (lastState == null || !lastState.obsConfigured) {
                 sourcePanelChosen = true;
@@ -390,13 +394,15 @@ public final class MainActivity extends Activity
     }
 
     private void runToggle(CompoundButton button, boolean checked,
+                           StudioOperations.Output output,
                            RootController.Action on, RootController.Action off) {
         // Reflect the last observed device state until the operation completes.
         rendering = true;
         button.setChecked(!checked);
         rendering = false;
         RootController.Action action = checked ? on : off;
-        runOperation((checked ? "正在启用 " : "正在停用 ") + label(action) + "…",
+        runOperation(new StudioOperations.Request((checked ? "正在启用 " : "正在停用 ") + label(action) + "…",
+                        new StudioOperations.Toggle(output, checked)),
                 controller -> controller.run(action));
     }
 
@@ -681,16 +687,18 @@ public final class MainActivity extends Activity
 
     private void renderControls() {
         boolean rootReady = lastState != null && lastState.root;
+        boolean outputsKnown = rootReady && lastState.controllerVerified;
         boolean visualReady = lastState != null && lastState.visualSourceReady;
         boolean audioReady = lastState != null && lastState.audioSourceReady;
         boolean blocked = busy || emergencyBusy;
         boolean canStartCamera = visualReady && !RootController.isCameraStartPaused();
-        cameraSwitch.setEnabled(!blocked && rootReady &&
+        cameraSwitch.setEnabled(!blocked && outputsKnown &&
                 (canStartCamera || lastState.cameraEnabled));
-        photoSwitch.setEnabled(!blocked && rootReady &&
+        photoSwitch.setEnabled(!blocked && outputsKnown &&
                 (canStartCamera || lastState.photoEnabled));
-        micSwitch.setEnabled(!blocked && rootReady &&
+        micSwitch.setEnabled(!blocked && outputsKnown &&
                 (audioReady || lastState.micEnabled));
+        renderOutputStatuses();
         rootButton.setEnabled(!blocked);
         installButton.setEnabled(!blocked && rootReady);
         // Emergency recovery remains actionable during a long media import.
@@ -795,8 +803,6 @@ public final class MainActivity extends Activity
         overviewAudio.setText(!verified ? R.string.studio_status_unknown
                 : state.micEnabled ? state.audioUsesObs() ? R.string.obs_audio : R.string.local_audio
                 : R.string.studio_native_mic);
-        cameraStatus.setVisibility(verified ? View.VISIBLE : View.GONE);
-        photoStatus.setVisibility(verified ? View.VISIBLE : View.GONE);
         int device = verified && state.installed ? R.string.studio_auth_ready
                 : state == null ? R.string.overview_unknown : state.root
                     ? R.string.overview_verify_payload : R.string.overview_root_required;
@@ -812,15 +818,54 @@ public final class MainActivity extends Activity
             }
         }
         workbenchServices.setText(services);
-        if (verified) {
-            cameraStatus.setText(state.cameraEnabled ? cameraState(state, true) : "使用手机相机");
-            photoStatus.setText(state.photoEnabled ? photoState(state) : "使用手机相机");
-            micStatus.setText(microphoneState(state));
-        } else {
-            micStatus.setText(R.string.microphone_replace_hint);
-        }
         overviewAction.setText(verified && state.visualSourceReady
                 ? R.string.change_source : R.string.open_source_settings);
+    }
+
+    private void renderOutputStatuses() {
+        RuntimeState state = lastState;
+        boolean verified = state != null && state.root && state.controllerVerified;
+        StudioOperations.Snapshot operation = operations.latest();
+        renderOutputStatus(StudioOperations.Output.CAMERA, cameraSwitch, cameraStatus, operation, verified,
+                verified && state.cameraEnabled, verified && (state.cameraRuntimeStock || state.photoHealthy()),
+                verified && state.visualSourceReady, verified && state.cameraEnabled ? cameraState(state, true) : "");
+        renderOutputStatus(StudioOperations.Output.PHOTO, photoSwitch, photoStatus, operation, verified,
+                verified && state.photoEnabled, verified && (state.cameraRuntimeStock || state.cameraHealthy()),
+                verified && state.visualSourceReady, verified && state.photoEnabled ? photoState(state) : "");
+        renderOutputStatus(StudioOperations.Output.MICROPHONE, micSwitch, micStatus, operation, verified,
+                verified && state.micEnabled, verified && state.audioRuntimeStock,
+                verified && state.audioSourceReady, verified && state.micEnabled ? microphoneState(state) : "");
+    }
+
+    private void renderOutputStatus(StudioOperations.Output output, Switch control, TextView summary,
+                                    StudioOperations.Snapshot operation, boolean verified, boolean active,
+                                    boolean stock, boolean sourceReady, String activeDetail) {
+        StudioOperations.Toggle toggle = operation == null ? null : operation.request().toggle();
+        boolean selected = toggle != null && toggle.output() == output;
+        boolean microphone = output == StudioOperations.Output.MICROPHONE;
+        int title = !verified ? R.string.toggle_state_unknown
+                : active ? R.string.toggle_state_on : R.string.toggle_state_off;
+        String detail = !verified ? getString(R.string.output_state_refresh)
+                : active ? activeDetail : stock ? getString(microphone
+                        ? R.string.output_native_microphone : R.string.output_native_camera)
+                        : getString(R.string.output_fallback_unverified);
+        int color = R.color.ink_muted;
+        if (operation != null && operation.pending() && (selected || operation.recovery())) {
+            title = operation.recovery() || !toggle.enable() ? R.string.toggle_state_stopping : R.string.toggle_state_starting;
+            detail = getString(R.string.output_wait_for_confirmation);
+        } else if (selected && operation.outcome().failure() != null) {
+            title = toggle.enable() ? R.string.toggle_enable_failed : R.string.toggle_disable_failed;
+            detail = detail + "\n" + safeMessage(operation.outcome().failure());
+            color = R.color.error;
+        } else if (verified && !active && !microphone && RootController.isCameraStartPaused()) {
+            detail = detail + "\n" + getString(R.string.camera_start_paused_hint);
+            color = R.color.warning;
+        } else if (verified && !active && !sourceReady) {
+            detail = detail + "\n" + getString(microphone ? R.string.output_audio_source_needed : R.string.output_video_source_needed);
+        }
+        summary.setTextColor(getColor(color));
+        summary.setText(getString(R.string.output_state_summary, getString(title), detail));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) control.setStateDescription(getString(title));
     }
 
     private static String visualSourceLabel(RuntimeState state) {
