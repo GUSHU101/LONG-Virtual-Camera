@@ -1,4 +1,15 @@
 <resources>
+    <item name="proxy_page" type="id" />
+    <item name="proxy_connected_node" type="id" />
+    <item name="proxy_selected_node" type="id" />
+    <item name="proxy_choose_node" type="id" />
+    <item name="proxy_edit_node" type="id" />
+    <item name="proxy_apply_node" type="id" />
+    <item name="proxy_save_node" type="id" />
+    <item name="proxy_node_result" type="id" />
+    <item name="proxy_connection_result" type="id" />
+    <item name="proxy_speed_result" type="id" />
+    <item name="proxy_diagnostic_result" type="id" />
     <item name="proxy_enable" type="id" />
     <item name="proxy_route_status" type="id" />
     <item name="proxy_startup_blocker" type="id" />

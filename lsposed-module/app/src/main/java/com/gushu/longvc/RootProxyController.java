@@ -45,10 +45,10 @@ final class RootProxyController {
 
     record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location,
                        StartupBlocker startupBlocker, String blockerDetail, TimezoneStatus timezone,
-                       TimezoneStatus locale) {
+                       TimezoneStatus locale, String session, ProxyProfileStore.Saved activeNode) {
         Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
             this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN, "",
-                    TimezoneStatus.OFF, TimezoneStatus.OFF);
+                    TimezoneStatus.OFF, TimezoneStatus.OFF, null, null);
         }
         Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null, null); }
     }
@@ -115,7 +115,13 @@ final class RootProxyController {
             if (!candidate.url().isEmpty()) {
                 String preflight = test(candidate.profile(), candidate.url(), generation);
                 if ("cancelled".equals(preflight)) return preflight;
-                if (!preflight.startsWith("response")) return "switch_preflight_failed";
+                if (!preflight.startsWith("response")) {
+                    return switch (preflight) {
+                        case "dns_failed", "connection_failed", "probe_timeout", "auth_failed", "tls_failed" ->
+                                "switch_preflight_" + preflight;
+                        default -> "switch_preflight_failed";
+                    };
+                }
             }
             if (stopping || generation != GENERATION.get()) return "cancelled";
             String stopped = inspect("switch-stop " + fence + " " + session, null);
@@ -231,9 +237,19 @@ final class RootProxyController {
             else if (result.hasLine("proxy_blocker=redirect")) blocker = StartupBlocker.REDIRECT;
             else if (result.hasLine("proxy_blocker=none")) blocker = StartupBlocker.NONE;
         }
+        String session = sessionId(result);
+        ProxyProfileStore.Saved active = null;
+        if (session != null) {
+            try {
+                ProxyProfileStore.Active record = new ProxyProfileStore(context).active();
+                if (record != null && session.equals(record.session())) active = record.node();
+            } catch (Exception unreadable) {
+                // Routing status remains usable when the encrypted profile is unavailable.
+            }
+        }
         return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker,
                 blockerDetail(result, blocker), TimezoneStatus.read(result, "proxy_timezone"),
-                TimezoneStatus.read(result, "proxy_locale"));
+                TimezoneStatus.read(result, "proxy_locale"), session, active);
     }
 
     String setTimezoneFollow(boolean enabled) throws Exception {
@@ -366,11 +382,11 @@ final class RootProxyController {
         });
     }
 
-    Observation locateTun(long generation) throws Exception {
+    Observation locateTun(long generation, boolean sync) throws Exception {
         String fence = readFence();
         if (stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
         if (fence == null) return new Observation("location_route_unverified", 0, false);
-        return locationResult(inspectResult("location " + fence + " tun", null));
+        return locationResult(inspectResult("location " + fence + (sync ? " tun-sync" : " tun"), null));
     }
 
     private static Observation locationResult(RootShell.Result result) {
@@ -447,8 +463,8 @@ final class RootProxyController {
         String command = TRUSTED + " || exit 1; "
                 + verify(path, sha) + " || exit 1; exec sh " + path + " " + action;
         if (input == null) {
-            return shell.execute(command, action.startsWith("switch-stop ") ? 30 :
-                    action.startsWith("location ") ? 26 : 20);
+            return shell.execute(command, action.endsWith(" tun-sync") ? 44
+                    : action.startsWith("switch-stop ") ? 30 : action.startsWith("location ") ? 26 : 20);
         }
         int seconds = 24;
         if (action.startsWith("start ")) seconds = 58;

@@ -64,7 +64,9 @@ public final class ProxyActivity extends Activity {
     private RootProxyController controller;
     private ProxyProfileStore profileStore;
     private LinearLayout fields;
+    private LinearLayout editor;
     private LinearLayout diagnostics;
+    private ScrollView page;
     private TextView routeStatus;
     private TextView startupBlockerStatus;
     private TextView startupBlockerDetails;
@@ -74,8 +76,11 @@ public final class ProxyActivity extends Activity {
     private TextView locationCoordinates;
     private TextView timezoneStatus;
     private TextView localeStatus;
+    private TextView regionResult;
     private TextView profileResult;
     private TextView diagnosticResult;
+    private TextView selectedNodeStatus;
+    private TextView connectedNodeStatus;
     private Spinner protocols;
     private Spinner dnsResolver;
     private EditText host;
@@ -103,16 +108,22 @@ public final class ProxyActivity extends Activity {
     private Button save;
     private Button forget;
     private Button chooseNode;
+    private Button editNode;
     private Button applyNode;
     private TextView activeResult;
     private RootProxyController.DownloadRequest speedRequest;
     private ProxyLocation exitLocation;
     private boolean locating;
     private boolean locationQueued;
+    private boolean locationNeedsRefresh;
     private List<ProxyProfileStore.Saved> savedNodes = List.of();
     private ProxyProfileStore.Saved selectedNode;
+    private ProxyProfileStore.Saved connectedNode;
+    private String connectedSession;
+    private boolean profileEdited;
     private boolean unreadableNodes;
     private boolean restoringProfile;
+    private boolean controlsReady;
     private boolean busy;
     private boolean stopping;
     private boolean starting;
@@ -134,6 +145,8 @@ public final class ProxyActivity extends Activity {
     private LinkProperties defaultLinks;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refreshNetwork = this::checkStatus;
+    private record Draft(int protocol, int dns, String host, String port, String user, String password,
+                         String sni, String url, boolean monitor, ProxyProfileStore.Saved selected, boolean edited) {}
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) { updateDefaultNetwork(network, null); }
         @Override public void onLost(Network network) {
@@ -149,6 +162,7 @@ public final class ProxyActivity extends Activity {
         boolean sameNetwork = Objects.equals(defaultNetwork, network);
         if (!sameNetwork || (defaultLinks != null && links != null && !defaultLinks.equals(links))) {
             if (exitLocation != null || locating) invalidateExitLocation(R.string.proxy_location_network_changed);
+            locationNeedsRefresh |= network != null && proxyRunning;
         }
         defaultNetwork = network;
         if (!sameNetwork || links != null) defaultLinks = links;
@@ -201,16 +215,21 @@ public final class ProxyActivity extends Activity {
         controller = new RootProxyController(this);
         profileStore = new ProxyProfileStore(getApplicationContext());
         LinearLayout layout = vertical();
-        buildControls(layout);
-        ScrollView page = new ScrollView(this);
+        buildToolbar(layout);
+        page = new ScrollView(this);
+        page.setId(R.id.proxy_page);
+        page.setFillViewport(true);
+        page.setClipToPadding(false);
         layout.addView(page, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
         LinearLayout content = vertical();
         int gutter = getResources().getDimensionPixelSize(R.dimen.page_gutter);
-        content.setPadding(gutter, 0, gutter, dp(16));
+        content.setPadding(gutter, dp(4), gutter, dp(24));
+        content.setFocusableInTouchMode(true);
         content.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         page.addView(content);
-        buildLocation(content);
+        buildControls(content);
         buildProfile(content);
+        buildLocation(content);
         buildDiagnostics(content);
         observeUpstreamEdits();
         setContentView(layout);
@@ -224,11 +243,28 @@ public final class ProxyActivity extends Activity {
             });
             layout.requestApplyInsets();
         }
-        restoreProfile();
+        if (state != null) {
+            showEditor(state.getBoolean("editor_open"));
+            showDiagnostics(state.getBoolean("diagnostics_open"));
+        }
+        restoreProfile((Draft) getLastNonConfigurationInstance());
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("editor_open", editor.getVisibility() == View.VISIBLE);
+        state.putBoolean("diagnostics_open", diagnostics.getVisibility() == View.VISIBLE);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        if (restoringProfile) return null;
+        return new Draft(protocols.getSelectedItemPosition(), dnsResolver.getSelectedItemPosition(),
+                value(host), value(port), value(user), value(password), value(sni), value(url),
+                monitor.isChecked(), selectedNode, profileEdited);
     }
 
     private void buildLocation(LinearLayout content) {
-        LinearLayout panel = card(content, 4);
+        LinearLayout panel = card(content, 12);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = text(R.string.proxy_location_heading, R.style.SectionTitle);
@@ -250,6 +286,8 @@ public final class ProxyActivity extends Activity {
         copyLocation.setId(R.id.proxy_location_copy);
         copyLocation.setVisibility(View.GONE);
         panel.addView(copyLocation);
+        divider(panel);
+        sectionHeading(panel, R.string.proxy_region_heading);
         timezoneSwitch = new Switch(this, null, 0, R.style.ControlSwitch);
         timezoneSwitch.setId(R.id.proxy_timezone_enable);
         timezoneSwitch.setText(R.string.proxy_timezone_enable);
@@ -263,6 +301,7 @@ public final class ProxyActivity extends Activity {
         timezoneStatus.setId(R.id.proxy_timezone_status);
         timezoneStatus.setText(R.string.proxy_timezone_hint);
         timezoneStatus.setVisibility(View.VISIBLE);
+        divider(panel);
         localeSwitch = new Switch(this, null, 0, R.style.ControlSwitch);
         localeSwitch.setId(R.id.proxy_locale_enable);
         localeSwitch.setText(R.string.proxy_locale_enable);
@@ -276,9 +315,10 @@ public final class ProxyActivity extends Activity {
         localeStatus.setId(R.id.proxy_locale_status);
         localeStatus.setText(R.string.proxy_locale_hint);
         localeStatus.setVisibility(View.VISIBLE);
+        regionResult = result(panel);
     }
 
-    private void buildControls(LinearLayout layout) {
+    private void buildToolbar(LinearLayout layout) {
         LinearLayout header = vertical();
         int gutter = getResources().getDimensionPixelSize(R.dimen.page_gutter);
         header.setPadding(gutter, 0, gutter, dp(8));
@@ -294,8 +334,11 @@ public final class ProxyActivity extends Activity {
         titleParams.setMarginStart(dp(12));
         toolbar.addView(title, titleParams);
         header.addView(toolbar);
+    }
 
-        LinearLayout controls = card(header, 0);
+    private void buildControls(LinearLayout content) {
+        LinearLayout controls = card(content, 0);
+        sectionHeading(controls, R.string.proxy_connection_heading);
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         proxySwitch = new Switch(this, null, 0, R.style.ControlSwitch);
@@ -304,38 +347,59 @@ public final class ProxyActivity extends Activity {
         proxySwitch.setOnClickListener(view -> {
             proxySwitch.setChecked(proxyRunning);
             dismissKeyboard();
-            if (proxyRunning) stopProxy(); else confirmStart();
+            if (proxyRunning) stopProxy(); else startProxy();
         });
         actions.addView(proxySwitch, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
-        speed = button(R.string.proxy_speed, R.style.PrimaryButton, this::measureSpeed);
+        speed = button(R.string.proxy_speed, R.style.SecondaryButton, this::measureSpeed);
         speed.setId(R.id.proxy_speed);
         speed.setMinWidth(dp(86));
         LinearLayout.LayoutParams speedParams = new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
-        speedParams.setMarginStart(dp(14));
+        speedParams.setMarginStart(dp(8));
         actions.addView(speed, speedParams);
         controls.addView(actions);
         routeStatus = result(controls);
         routeStatus.setId(R.id.proxy_route_status);
         routeStatus.setText(R.string.proxy_idle);
         routeStatus.setVisibility(View.VISIBLE);
+        connectedNodeStatus = result(controls);
+        connectedNodeStatus.setId(R.id.proxy_connected_node);
         startupBlockerStatus = result(controls);
         startupBlockerStatus.setId(R.id.proxy_startup_blocker);
         startupBlockerStatus.setTextColor(getColor(R.color.warning));
         controlResult = result(controls);
+        controlResult.setId(R.id.proxy_connection_result);
         speedResult = result(controls);
-        applyNode = button(R.string.proxy_apply_node, R.style.SecondaryButton, this::switchNode);
-        controls.addView(applyNode);
-        applyNode.setVisibility(View.GONE);
+        speedResult.setId(R.id.proxy_speed_result);
         recover = button(R.string.proxy_stop, R.style.DangerButton, this::stopProxy);
         controls.addView(recover);
         recover.setVisibility(View.GONE);
     }
 
     private void buildProfile(LinearLayout content) {
-        fields = card(content, 4);
-        sectionHeading(fields, R.string.proxy_configuration);
+        LinearLayout panel = card(content, 12);
+        sectionHeading(panel, R.string.proxy_configuration);
+        selectedNodeStatus = result(panel);
+        selectedNodeStatus.setId(R.id.proxy_selected_node);
+        selectedNodeStatus.setVisibility(View.VISIBLE);
+        LinearLayout actions = actionRow(panel);
         chooseNode = button(R.string.proxy_choose_node, R.style.SecondaryButton, this::chooseNode);
-        fields.addView(chooseNode);
+        chooseNode.setId(R.id.proxy_choose_node);
+        addAction(actions, chooseNode);
+        editNode = button(R.string.proxy_edit_node, R.style.SecondaryButton,
+                () -> showEditor(editor.getVisibility() != View.VISIBLE));
+        editNode.setId(R.id.proxy_edit_node);
+        addAction(actions, editNode);
+        applyNode = button(R.string.proxy_apply_node, R.style.PrimaryButton, this::switchNode);
+        applyNode.setId(R.id.proxy_apply_node);
+        addFullAction(panel, applyNode);
+        profileResult = result(panel);
+        profileResult.setId(R.id.proxy_node_result);
+
+        editor = vertical();
+        panel.addView(editor);
+        divider(editor);
+        fields = vertical();
+        editor.addView(fields);
         protocols = new Spinner(this);
         protocols.setId(R.id.proxy_protocol_field);
         protocols.setSaveEnabled(false);
@@ -360,6 +424,7 @@ public final class ProxyActivity extends Activity {
         host.setHint(R.string.proxy_host_hint);
         port = setupInput(portColumn, label(portColumn, R.string.proxy_port), new EditText(this), R.id.proxy_port_field,
                 InputType.TYPE_CLASS_NUMBER);
+        port.setHint(R.string.proxy_port_hint);
         userLabel = label(R.string.proxy_username);
         user = input(userLabel, R.id.proxy_user_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         passwordLabel = label(R.string.proxy_password);
@@ -395,18 +460,12 @@ public final class ProxyActivity extends Activity {
         });
         watchHostInput();
         save = button(R.string.proxy_save_profile, R.style.SecondaryButton, this::saveProfile);
-        forget = button(R.string.proxy_forget_profile, R.style.SettingsLink, this::forgetProfile);
-        LinearLayout storageActions = new LinearLayout(this);
-        storageActions.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
-        saveParams.setMarginEnd(dp(16));
-        save.setMinWidth(dp(106));
-        storageActions.addView(save, saveParams);
-        storageActions.addView(forget, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
-        LinearLayout.LayoutParams storageParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
-        storageParams.topMargin = dp(8);
-        fields.addView(storageActions, storageParams);
-        profileResult = result(fields);
+        save.setId(R.id.proxy_save_node);
+        forget = button(R.string.proxy_forget_profile, R.style.SettingsLink, this::confirmForget);
+        LinearLayout storageActions = actionRow(editor);
+        addAction(storageActions, save);
+        addAction(storageActions, forget);
+        showEditor(false);
     }
 
     private void buildDiagnostics(LinearLayout content) {
@@ -440,10 +499,11 @@ public final class ProxyActivity extends Activity {
         diagnostics.addView(appTest);
         diagnostics.addView(refresh);
         diagnosticResult = result(diagnostics);
+        diagnosticResult.setId(R.id.proxy_diagnostic_result);
         showDiagnostics(false);
     }
 
-    private void restoreProfile() {
+    private void restoreProfile(Draft draft) {
         restoringProfile = true;
         setFormEnabled(false);
         setButtons(false);
@@ -459,15 +519,31 @@ public final class ProxyActivity extends Activity {
             boolean loadFailed = unreadable;
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
-                restoringProfile = false;
                 savedNodes = loaded;
                 unreadableNodes = loadFailed;
-                if (!loaded.isEmpty()) {
+                if (draft != null) {
+                    protocols.setSelection(draft.protocol());
+                    updateProtocolFields(ProxyProfile.Protocol.values()[draft.protocol()]);
+                    dnsResolver.setSelection(draft.dns());
+                    host.setText(draft.host());
+                    port.setText(draft.port());
+                    user.setText(draft.user());
+                    password.setText(draft.password());
+                    sni.setText(draft.sni());
+                    url.setText(draft.url());
+                    monitor.setChecked(draft.monitor());
+                    selectedNode = draft.selected();
+                    profileEdited = draft.edited();
+                } else if (connectedNode != null) {
+                    loadNode(connectedNode);
+                } else if (!loaded.isEmpty()) {
                     loadNode(loaded.get(0));
                 } else if (loadFailed) {
                     profileResult.setVisibility(View.VISIBLE);
                     profileResult.setText(R.string.proxy_profile_unreadable);
                 }
+                restoringProfile = false;
+                if (draft == null && selectedNode == null) showEditor(true);
                 setFormEnabled(true);
                 setButtons(!busy);
             });
@@ -492,6 +568,14 @@ public final class ProxyActivity extends Activity {
         }, profileResult);
     }
 
+    private void confirmForget() {
+        new AlertDialog.Builder(this).setTitle(R.string.proxy_forget_profile)
+                .setMessage(R.string.proxy_forget_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> forgetProfile())
+                .show();
+    }
+
     private void forgetProfile() {
         ProxyProfileStore.Saved removal = selectedNode;
         run(() -> {
@@ -511,7 +595,9 @@ public final class ProxyActivity extends Activity {
             if (isDestroyed() || isFinishing()) return;
             savedNodes = nodes;
             selectedNode = selection;
+            profileEdited = selection == null && !value(host).isBlank();
             unreadableNodes = false;
+            if (selection != null) showEditor(false);
             setButtons(!busy);
         });
     }
@@ -525,46 +611,55 @@ public final class ProxyActivity extends Activity {
             labels[i] = getString(R.string.proxy_node_label, i + 1, profile.protocol().name(), hostName, profile.port());
         }
         new AlertDialog.Builder(this).setTitle(R.string.proxy_choose_node)
-                .setItems(labels, (dialog, index) -> loadNode(nodes.get(index)))
+                .setItems(labels, (dialog, index) -> {
+                    dismissKeyboard();
+                    loadNode(nodes.get(index));
+                    showEditor(false);
+                    profileResult.setVisibility(View.GONE);
+                })
                 .setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void loadNode(ProxyProfileStore.Saved saved) {
+        boolean loading = restoringProfile;
+        restoringProfile = true;
         selectedNode = saved;
         applyProfile(saved.profile());
         url.setText(saved.url());
         monitor.setChecked(saved.monitor());
+        profileEdited = false;
+        restoringProfile = loading;
+        if (!loading) {
+            upstreamRevision++;
+            if (!proxyRunning) invalidateExitLocation(locationIdle());
+            speedResult.setVisibility(View.GONE);
+            diagnosticResult.setVisibility(View.GONE);
+        }
         setButtons(!busy);
     }
 
     private void switchNode() {
-        ProxyProfile profile = profile(controlResult);
+        dismissKeyboard();
+        ProxyProfile profile = profile(profileResult);
         if (profile == null) return;
         String address = value(url).trim().isEmpty() && !monitor.isChecked() ? "" : testAddress();
         if (address == null) return;
         ProxyProfileStore.Saved node = new ProxyProfileStore.Saved(profile, address, monitor.isChecked());
         long generation = RootProxyController.submissionGeneration();
         starting = true;
-        run(() -> controller.switchNode(node, generation), controlResult);
+        run(() -> controller.switchNode(node, generation), profileResult);
     }
 
-    private void confirmStart() {
+    private void startProxy() {
         ProxyProfile profile = profile(controlResult);
         if (profile == null) return;
         boolean automaticChecks = monitor.isChecked();
         String address = value(url).trim().isEmpty() && !automaticChecks ? "" : testAddress();
         if (address == null) return;
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.proxy_confirmation)
-                .setMessage(address.isEmpty() ? R.string.proxy_confirmation_detail : R.string.proxy_confirmation_test)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.proxy_start,
-                        (dialog, which) -> {
-                            long generation = RootProxyController.submissionGeneration();
-                            starting = true;
-                            run(() -> controller.start(profile, address, automaticChecks, generation), controlResult);
-                        })
-                .show();
+        page.smoothScrollTo(0, 0);
+        long generation = RootProxyController.submissionGeneration();
+        starting = true;
+        run(() -> controller.start(profile, address, automaticChecks, generation), controlResult);
     }
 
     private void test() {
@@ -581,7 +676,7 @@ public final class ProxyActivity extends Activity {
             return;
         }
         dismissKeyboard();
-        ProxyProfile profile = profile(speedResult);
+        ProxyProfile profile = connectedNode != null ? connectedNode.profile() : profile(speedResult);
         if (profile == null) return;
         long generation = RootProxyController.submissionGeneration();
         RootProxyController.DownloadRequest request = new RootProxyController.DownloadRequest();
@@ -596,6 +691,10 @@ public final class ProxyActivity extends Activity {
     }
 
     private void lookupExitLocation() {
+        lookupExitLocation(true);
+    }
+
+    private void lookupExitLocation(boolean sync) {
         if (restoringProfile || starting || stopping || recoveryRequired) return;
         if (locating) {
             if (locationRequestRevision != locationRevision) locationQueued = true;
@@ -612,7 +711,7 @@ public final class ProxyActivity extends Activity {
         long generation = RootProxyController.submissionGeneration();
         LOCATION_WORKER.execute(() -> {
             RootProxyController.Observation observation = observe(() -> throughTun
-                    ? controller.locateTun(generation) : controller.locateProfile(profile, generation));
+                    ? controller.locateTun(generation, sync) : controller.locateProfile(profile, generation));
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 locating = false;
@@ -620,11 +719,11 @@ public final class ProxyActivity extends Activity {
                 if (connectivity == null) return;
                 if (revision == locationRevision) {
                     showExitLocation(observation, throughTun);
-                    if ("location_route_changed".equals(observation.code())) checkStatus();
+                    if ((sync && throughTun) || "location_route_changed".equals(observation.code())) checkStatus();
                 }
                 if (locationQueued) {
                     locationQueued = false;
-                    lookupExitLocation();
+                    lookupExitLocation(false);
                 }
             });
         });
@@ -657,7 +756,8 @@ public final class ProxyActivity extends Activity {
     private void showTimezone(RootProxyController.TimezoneStatus state) {
         timezoneFollow = state.enabled();
         timezoneSwitch.setChecked(timezoneFollow);
-        int notice = switch (state.state()) {
+        String current = regionState(state);
+        int notice = switch (current) {
             case "lookup_failed" -> R.string.proxy_timezone_lookup_failed;
             case "unavailable" -> R.string.proxy_timezone_unavailable;
             case "apply_failed" -> R.string.proxy_timezone_apply_failed;
@@ -667,8 +767,8 @@ public final class ProxyActivity extends Activity {
                     : R.string.proxy_timezone_wait_proxy) : R.string.proxy_timezone_hint;
         };
         String details = getString(notice);
-        if (!state.id().isEmpty()) {
-            details = "applied".equals(state.state())
+        if (!state.id().isEmpty() && (proxyRunning || "restore_failed".equals(current))) {
+            details = "applied".equals(current)
                     ? getString(R.string.proxy_timezone_applied, localTimeLabel(state.id()))
                     : details + "\n" + localTimeLabel(state.id());
         }
@@ -678,7 +778,8 @@ public final class ProxyActivity extends Activity {
     private void showLocale(RootProxyController.TimezoneStatus state) {
         localeFollow = state.enabled();
         localeSwitch.setChecked(localeFollow);
-        int notice = switch (state.state()) {
+        String current = regionState(state);
+        int notice = switch (current) {
             case "lookup_failed" -> R.string.proxy_locale_lookup_failed;
             case "unavailable" -> R.string.proxy_locale_unavailable;
             case "apply_failed" -> R.string.proxy_locale_apply_failed;
@@ -687,9 +788,14 @@ public final class ProxyActivity extends Activity {
             default -> localeFollow ? (proxyRunning ? R.string.proxy_locale_waiting
                     : R.string.proxy_locale_wait_proxy) : R.string.proxy_locale_hint;
         };
-        localeStatus.setText("applied".equals(state.state()) && !state.id().isEmpty()
+        localeStatus.setText("applied".equals(current) && !state.id().isEmpty()
                 ? getString(R.string.proxy_locale_applied,
                         Locale.forLanguageTag(state.id()).getDisplayName()) : getString(notice));
+    }
+
+    private String regionState(RootProxyController.TimezoneStatus state) {
+        if (proxyRunning || "manual".equals(state.state()) || "restore_failed".equals(state.state())) return state.state();
+        return "";
     }
 
     private int locationIdle() {
@@ -782,12 +888,31 @@ public final class ProxyActivity extends Activity {
                 refresh.setEnabled(true);
                 if (connectivity == null) return;
                 if (revision == routeRevision && !starting && !stopping) {
+                    controlsReady = true;
+                    String oldSession = connectedSession;
                     updateProxyState(observation.code());
+                    connectedSession = observation.session();
+                    connectedNode = observation.activeNode();
+                    String node = connectedNode == null ? getString(R.string.proxy_node_unidentified)
+                            : getString(R.string.proxy_node_connected, nodeLabel(connectedNode.profile()));
+                    if (!node.contentEquals(connectedNodeStatus.getText())) connectedNodeStatus.setText(node);
+                    connectedNodeStatus.setVisibility(proxyRunning ? View.VISIBLE : View.GONE);
+                    if (!profileEdited && selectedNode == null && connectedNode != null && !restoringProfile) {
+                        loadNode(connectedNode);
+                    }
                     showResult(routeStatus, observation, 0);
                     showStartupBlocker(observation, blockerMessage);
                     if (activeResult != timezoneStatus) showTimezone(observation.timezone());
                     if (activeResult != localeStatus) showLocale(observation.locale());
                     setButtons(!busy);
+                    if (connectedSession != null && !connectedSession.equals(oldSession)) {
+                        if (oldSession != null) invalidateExitLocation(locationIdle());
+                        locationNeedsRefresh = exitLocation == null;
+                    }
+                    if (locationNeedsRefresh && proxyRunning && !recoveryRequired) {
+                        locationNeedsRefresh = false;
+                        lookupExitLocation(false);
+                    }
                 }
                 if (refreshRequested) checkStatus();
                 else if (proxyRunning || recoveryRequired || blockerMessage != 0 || lastStartBlocked
@@ -851,14 +976,28 @@ public final class ProxyActivity extends Activity {
     }
 
     private ProxyProfile profile(TextView feedback) {
+        EditText invalidField = host;
         try {
             importEndpoint(value(host));
+            ProxyEndpoint.hostName(value(host));
+            invalidField = port;
+            ProxyEndpoint.portNumber(value(port));
+            invalidField = null;
             ProxyProfile.Protocol protocol = ProxyProfile.Protocol.values()[protocols.getSelectedItemPosition()];
             return new ProxyProfile(protocol, value(host), value(port),
                     user.getVisibility() == View.VISIBLE ? value(user) : "",
                     password.getVisibility() == View.VISIBLE ? value(password) : "",
                     sni.getVisibility() == View.VISIBLE ? value(sni) : "", selectedDns());
         } catch (IllegalArgumentException invalid) {
+            showEditor(true);
+            if (invalidField != null) {
+                invalidField.setError(getString(invalidField == host ? R.string.proxy_host_invalid : R.string.proxy_port_invalid));
+                invalidField.requestFocus();
+                invalidField.requestRectangleOnScreen(new android.graphics.Rect(0, 0,
+                        invalidField.getWidth(), invalidField.getHeight()));
+            } else {
+                host.requestFocus();
+            }
             feedback.setVisibility(View.VISIBLE);
             feedback.setText(R.string.proxy_invalid);
             return null;
@@ -942,7 +1081,8 @@ public final class ProxyActivity extends Activity {
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable value) { upstreamChanged(); }
         };
-        for (EditText input : new EditText[]{host, port, user, password, sni}) input.addTextChangedListener(credentials);
+        for (EditText input : new EditText[]{host, port, user, password, sni, url}) input.addTextChangedListener(credentials);
+        monitor.setOnCheckedChangeListener((button, checked) -> upstreamChanged());
         dnsResolver.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) { upstreamChanged(); }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
@@ -951,11 +1091,42 @@ public final class ProxyActivity extends Activity {
 
     private void upstreamChanged() {
         if (restoringProfile) return;
+        profileEdited = selectedNode == null ? !value(host).isBlank() || !value(port).isBlank()
+                : !matchesForm(selectedNode);
+        showNodeSelection();
         upstreamRevision++;
         if (!proxyRunning) invalidateExitLocation(locationIdle());
-        if (speedRequest != null) cancelSpeed(R.string.proxy_speed_cancelling);
-        else speedResult.setVisibility(View.GONE);
+        if (connectedNode == null) {
+            if (speedRequest != null) cancelSpeed(R.string.proxy_speed_cancelling);
+            else speedResult.setVisibility(View.GONE);
+        }
         diagnosticResult.setVisibility(View.GONE);
+    }
+
+    private boolean matchesForm(ProxyProfileStore.Saved node) {
+        ProxyProfile profile = node.profile();
+        return protocols.getSelectedItemPosition() == profile.protocol().ordinal()
+                && selectedDns() == profile.dns && value(host).trim().equals(profile.server())
+                && value(port).trim().equals(Integer.toString(profile.port()))
+                && value(user).trim().equals(profile.user()) && value(password).equals(profile.secret())
+                && value(sni).trim().equals(profile.certificateName()) && value(url).trim().equals(node.url())
+                && monitor.isChecked() == node.monitor();
+    }
+
+    private void showNodeSelection() {
+        if (restoringProfile || applyNode == null) return;
+        selectedNodeStatus.setText(profileEdited ? getString(R.string.proxy_node_draft)
+                : selectedNode == null ? getString(R.string.proxy_node_empty)
+                : getString(R.string.proxy_node_selected, nodeLabel(selectedNode.profile())));
+        boolean isCurrent = !profileEdited && selectedNode != null && connectedNode != null
+                && selectedNode.sameConfiguration(connectedNode);
+        applyNode.setVisibility(proxyRunning && !isCurrent && (selectedNode != null || profileEdited)
+                ? View.VISIBLE : View.GONE);
+    }
+
+    private String nodeLabel(ProxyProfile profile) {
+        String server = profile.server().contains(":") ? "[" + profile.server() + "]" : profile.server();
+        return getString(R.string.proxy_node_address, profile.protocol().name(), server, profile.port());
     }
 
     private final class ProxyHostInput extends EditText {
@@ -985,13 +1156,16 @@ public final class ProxyActivity extends Activity {
 
     private void runObserved(Callable<RootProxyController.Observation> task, TextView target, boolean recovery) {
         if (stopping) return;
+        boolean regionOperation = target == timezoneStatus || target == localeStatus;
+        if (regionOperation) regionResult.setVisibility(View.GONE);
         if (recovery) {
             if (speedRequest != null) cancelSpeed(R.string.proxy_speed_cancelling);
             if (activeResult == diagnosticResult) diagnosticResult.setText(R.string.proxy_cancelled);
         }
         int id = ++operationId;
         int revision = upstreamRevision;
-        if (target == controlResult) {
+        boolean connectionOperation = target == controlResult || starting;
+        if (connectionOperation) {
             routeRevision++;
             invalidateExitLocation(locationIdle());
         }
@@ -1001,7 +1175,9 @@ public final class ProxyActivity extends Activity {
         setButtons(false);
         activeResult = target;
         target.setVisibility(View.VISIBLE);
-        target.setText(target == speedResult ? R.string.proxy_speed_running : R.string.proxy_working);
+        target.setText(target == speedResult ? R.string.proxy_speed_running
+                : recovery ? R.string.proxy_disconnect_progress
+                : connectionOperation ? R.string.proxy_connect_progress : R.string.proxy_working);
         (recovery ? RootProxyController.RECOVERY_WORKER : WORKER).execute(() -> {
             long begin = SystemClock.elapsedRealtime();
             RootProxyController.Observation observation = observe(task);
@@ -1019,7 +1195,7 @@ public final class ProxyActivity extends Activity {
                 activeResult = null;
                 busy = false;
                 stopping = false;
-                if (target == controlResult) {
+                if (connectionOperation) {
                     starting = false;
                     lastStartBlocked = status.startsWith("competing_");
                     updateProxyState(status);
@@ -1028,13 +1204,23 @@ public final class ProxyActivity extends Activity {
                 setButtons(true);
                 if (request != null && request.isCancelled()) speedResult.setText(R.string.proxy_cancelled);
                 else showResult(target, observation, elapsed);
-                if (target == timezoneStatus || target == localeStatus) checkStatus();
-                boolean startedTun = target == controlResult && !recovery
-                        && ("routed".equals(status) || "switched".equals(status) || status.startsWith("verified"));
+                if (regionOperation) {
+                    if (!"timezone_on".equals(status) && !"timezone_off".equals(status)) {
+                        regionResult.setText(getString(R.string.proxy_region_action_failed,
+                                getString(target == timezoneStatus ? R.string.proxy_timezone_enable : R.string.proxy_locale_enable),
+                                operationMessage(observation, elapsed)));
+                        regionResult.setVisibility(View.VISIBLE);
+                    }
+                    checkStatus();
+                }
+                boolean startedTun = connectionOperation && !recovery
+                        && ("routed".equals(status) || "switched".equals(status)
+                        || "switch_restored".equals(status) || "routed_without_snapshot".equals(status)
+                        || status.startsWith("verified"));
                 boolean testedProfile = revision == upstreamRevision && (status.startsWith("response")
                         || (observation.speed() != null && request != null && !request.isCancelled()));
                 if (connectivity != null && (startedTun || testedProfile)) {
-                    lookupExitLocation();
+                    lookupExitLocation(false);
                 }
             });
         });
@@ -1071,6 +1257,11 @@ public final class ProxyActivity extends Activity {
                 default -> R.string.proxy_speed_system;
             };
             return getString(R.string.proxy_speed_result, sample.megabitsPerSecond(), sample.firstByteMillis(), getString(resolver));
+        }
+        String preflight = "switch_preflight_";
+        if (code.startsWith(preflight) && !"switch_preflight_failed".equals(code)) {
+            return getString(R.string.proxy_switch_preflight_failed) + "\n"
+                    + getString(statusText(code.substring(preflight.length())));
         }
         return switch (code) {
             case "response", "response_cloudflare", "response_google", "verified", "app_response" ->
@@ -1186,11 +1377,14 @@ public final class ProxyActivity extends Activity {
         forget.setVisibility(selectedNode != null || unreadableNodes ? View.VISIBLE : View.GONE);
         chooseNode.setVisibility(savedNodes.isEmpty() ? View.GONE : View.VISIBLE);
         chooseNode.setEnabled(ready);
-        applyNode.setVisibility(proxyRunning ? View.VISIBLE : View.GONE);
+        editNode.setEnabled(!restoringProfile);
+        showNodeSelection();
         applyNode.setEnabled(ready && proxyRunning && !recoveryRequired);
-        proxySwitch.setEnabled(!stopping && (proxyRunning || (ready && !recoveryRequired)));
+        proxySwitch.setEnabled(controlsReady && !stopping && (proxyRunning || (ready && !recoveryRequired)));
         timezoneSwitch.setEnabled(ready && !starting && !stopping);
         localeSwitch.setEnabled(ready && !starting && !stopping);
+        lookupLocation.setText(proxyRunning && (timezoneFollow || localeFollow)
+                ? R.string.proxy_location_sync : R.string.proxy_location_lookup);
         recover.setVisibility(recoveryRequired || starting ? View.VISIBLE : View.GONE);
         recover.setEnabled(!stopping);
     }
@@ -1198,6 +1392,44 @@ public final class ProxyActivity extends Activity {
     private void setFormEnabled(boolean enabled) {
         for (View view : new View[]{protocols, host, port, user, password, sni, dnsResolver, url, monitor}) {
             view.setEnabled(enabled);
+        }
+    }
+
+    private LinearLayout actionRow(LinearLayout parent) {
+        LinearLayout row = new LinearLayout(this);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        params.topMargin = dp(10);
+        parent.addView(row, params);
+        return row;
+    }
+
+    private void addAction(LinearLayout row, Button button) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1);
+        if (row.getChildCount() > 0) params.setMarginStart(dp(8));
+        row.addView(button, params);
+    }
+
+    private void addFullAction(LinearLayout parent, Button button) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        params.topMargin = dp(10);
+        parent.addView(button, params);
+    }
+
+    private void divider(LinearLayout parent) {
+        View line = new View(this);
+        line.setBackgroundColor(getColor(R.color.divider));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH_PARENT, dp(1));
+        params.topMargin = dp(12);
+        params.bottomMargin = dp(10);
+        parent.addView(line, params);
+    }
+
+    private void showEditor(boolean visible) {
+        editor.setVisibility(visible ? View.VISIBLE : View.GONE);
+        editNode.setText(visible ? R.string.proxy_edit_close : R.string.proxy_edit_node);
+        if (!visible && getCurrentFocus() instanceof EditText) {
+            dismissKeyboard();
+            getCurrentFocus().clearFocus();
         }
     }
 

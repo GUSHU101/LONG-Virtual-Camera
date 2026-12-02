@@ -156,7 +156,10 @@ locale_apply() {
     else
         locale_original=$locale_current
     fi
-    if [ "${locale_current%%,*}" = "$locale_target" ]; then locale_state applied; return; fi
+    if [ "${locale_current%%,*}" = "$locale_target" ] && [ -f "$LOCALE_LEASE" ]; then
+        locale_state applied
+        return
+    fi
     # Keep the original fallbacks across exit changes.
     locale_requested=$locale_target
     for old_tag in $(printf '%s\n' "$locale_original" | tr ',' ' '); do
@@ -164,7 +167,7 @@ locale_apply() {
     done
     printf '%s %s %s %s\n' "$watch_session" "$locale_original" "$locale_current" "$locale_requested" > "$LOCALE_LEASE.tmp" &&
         mv -f -- "$LOCALE_LEASE.tmp" "$LOCALE_LEASE" || return 1
-    if locale_command restore "$locale_requested" >/dev/null; then
+    if [ "$locale_current" = "$locale_requested" ] || locale_command restore "$locale_requested" >/dev/null; then
         locale_state applied
     else
         locale_restore || return 1
@@ -253,28 +256,38 @@ timezone_watch_active() {
         [ "$(cat "$READY" 2>/dev/null)" = "$watch_session" ] && running
 }
 
-timezone_refresh() (
+capture_region_options() {
     timezone_revision=$(cat "$TZ_SWITCH" 2>/dev/null || true)
     locale_revision=$(cat "$LOCALE_SWITCH" 2>/dev/null || true)
+}
+
+timezone_refresh() (
+    capture_region_options
     [ -n "$timezone_revision$locale_revision" ] || exit 0
     probe=$(mktemp timezone-probe.XXXXXX) || exit 1
     trap 'rm -f -- "$probe" "$probe.body" "$probe.error"' EXIT
-    if location_tun_ready; then
-        if fetch_tun_location; then
-            observed=ready
-            zone=''
-            language=''
-            if [ -n "$timezone_revision" ]; then
-                candidate=$(timezone_from_location "$probe.body") || candidate=''
-                if timezone_known_id "$candidate"; then zone=$candidate; fi
-            fi
-            if [ -n "$locale_revision" ]; then
-                country=$(timezone_from_location "$probe.body" country_code) || country=''
-                if [ -n "$country" ]; then language=$(locale_command resolve "$country") || language=''; fi
-            fi
-        else observed=lookup_failed
+    if ! location_tun_ready; then observed=waiting
+    elif fetch_tun_location; then observed=ready
+    else observed=lookup_failed
+    fi
+    apply_region_sample "$probe.body" "$observed"
+)
+
+apply_region_sample() (
+    [ -n "$timezone_revision$locale_revision" ] || exit 0
+    sample=$1
+    observed=$2
+    zone=''
+    language=''
+    if [ "$observed" = ready ]; then
+        if [ -n "$timezone_revision" ]; then
+            candidate=$(timezone_from_location "$sample") || candidate=''
+            if timezone_known_id "$candidate"; then zone=$candidate; fi
         fi
-    else observed=waiting
+        if [ -n "$locale_revision" ]; then
+            country=$(timezone_from_location "$sample" country_code) || country=''
+            if [ -n "$country" ]; then language=$(locale_command resolve "$country") || language=''; fi
+        fi
     fi
     exec 9>session.lock
     timeout -k 0.2 8 flock -x 8 8>&9 || exit 1

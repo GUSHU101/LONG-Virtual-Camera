@@ -107,4 +107,24 @@ locale_apply en-US
 echo fr-FR > system.locale
 locale_restore
 [[ $(cat system.locale) == fr-FR && ! -f "$LOCALE_SWITCH" && ! -f "$LOCALE_LEASE" ]]
+echo en-US,zh-Hans-CN > system.locale
+echo initial > "$LOCALE_SWITCH"
+locale_apply en-US
+[[ -f "$LOCALE_LEASE" && $(cat system.locale) == en-US,zh-Hans-CN ]]
+echo zh-Hans-CN,en-US > system.locale
+locale_apply en-US
+[[ $(cat system.locale) == zh-Hans-CN,en-US && ! -f "$LOCALE_SWITCH" && ! -f "$LOCALE_LEASE" ]]
+
+echo opt-in > "$LOCALE_SWITCH"
+capture_region_options
+echo reenabled > "$LOCALE_SWITCH"
+apply_region_sample geo.json lookup_failed
+[[ $(cat "$LOCALE_STATUS") == manual ]]
+capture_region_options
+probe=manual
+fetch_tun_location
+apply_region_sample "$probe.body" ready
+[[ $(cat system.locale) == en-US,zh-Hans-CN ]]
+locale_restore
+[[ $(cat system.locale) == zh-Hans-CN,en-US ]]
 echo 'Proxy timezone parsing, original setting restoration, and manual overrides passed'

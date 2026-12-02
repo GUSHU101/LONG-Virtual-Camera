@@ -527,7 +527,7 @@ location_tun_ready() {
 }
 
 fetch_tun_location() {
-    write_tun_probe_config https || { reason=io; return 1; }
+    write_tun_probe_config system || { reason=io; return 1; }
     if location_probe tun-check; then return 0; fi
     case "$reason" in
         dns_failed|connection_failed|probe_timeout) ;;
@@ -535,19 +535,27 @@ fetch_tun_location() {
     esac
     cancelled && { reason=cancelled; return 1; }
     location_tun_ready || { reason=location_route_changed; return 1; }
-    write_tun_probe_config system || { reason=io; return 1; }
+    write_tun_probe_config https || { reason=io; return 1; }
     location_probe tun-check
 }
 
 lookup_location() {
     case "$1" in
-        tun)
+        tun|tun-sync)
             location_tun_ready || fail location_route_unverified
             location_session=$session
+            if [ "$1" = tun-sync ]; then capture_region_options; fi
             fetched=0
             fetch_tun_location || fetched=1
             cancelled && fail cancelled
             location_tun_ready && [ "$session" = "$location_session" ] || fail location_route_changed
+            if [ "$1" = tun-sync ]; then
+                watch_session=$location_session
+                if [ "$fetched" -eq 0 ]; then observed=ready; else observed=lookup_failed; fi
+                apply_region_sample "$probe.body" "$observed" || true
+                cancelled && fail cancelled
+                location_tun_ready && [ "$session" = "$location_session" ] || fail location_route_changed
+            fi
             [ "$fetched" -eq 0 ] || fail "$reason"
             ;;
         profile)
@@ -678,7 +686,9 @@ case "$action" in
             exit 0
         fi
         if running; then
-            if [ "${2:-}" = session ] && current_session; then printf 'proxy_session=%s\n' "$session"; fi
+            case "${2:-}" in
+                session|blockers) if current_session; then printf 'proxy_session=%s\n' "$session"; fi ;;
+            esac
             if route_ready; then
                 if policy_overrides; then echo proxy_policy=partial; fi
                 health_state

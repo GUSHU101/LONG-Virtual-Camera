@@ -37,6 +37,11 @@ final class ProxyProfileStore {
                     && a.user().equals(b.user()) && a.secret().equals(b.secret())
                     && a.certificateName().equals(b.certificateName());
         }
+
+        boolean sameConfiguration(Saved other) {
+            return sameNode(other) && profile.dns == other.profile.dns
+                    && url.equals(other.url) && monitor == other.monitor;
+        }
     }
 
     record Active(String session, Saved node) {}
