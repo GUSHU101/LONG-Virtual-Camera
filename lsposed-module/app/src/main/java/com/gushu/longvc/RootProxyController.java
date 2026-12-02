@@ -125,7 +125,7 @@ final class RootProxyController {
             String fence = readFence();
             if (fence == null) return "switch_unavailable";
             if (!candidate.url().isEmpty()) {
-                String preflight = test(candidate.profile(), candidate.url(), generation);
+                String preflight = test(candidate.profile(), candidate.url(), generation, true);
                 if ("cancelled".equals(preflight)) return preflight;
                 if (!preflight.startsWith("response")) {
                     return switch (preflight) {
@@ -324,12 +324,17 @@ final class RootProxyController {
     }
 
     String test(ProxyProfile profile, String url, long generation) throws Exception {
+        return test(profile, url, generation, false);
+    }
+
+    private String test(ProxyProfile profile, String url, long generation, boolean startup) throws Exception {
         synchronized (LIFECYCLE) {
             if (stopping || generation != GENERATION.get()) return "cancelled";
             String controller = install();
             String fence = readFence();
             if (fence == null) return "unknown";
-            return tryGatewayDns(profile, true, generation, resolver -> new Observation(invoke(controller, "test " + fence,
+            String action = "test " + fence + (startup ? " startup" : "");
+            return tryGatewayDns(profile, true, generation, resolver -> new Observation(invoke(controller, action,
                     (url + "\n" + profile.config(false, resolver)).getBytes(StandardCharsets.UTF_8)), 0, false)).code();
         }
     }
@@ -485,8 +490,8 @@ final class RootProxyController {
                     : action.startsWith("switch-stop ") ? 30 : action.startsWith("location ") ? 26 : 20);
         }
         int seconds = 24;
-        if (action.startsWith("start ")) seconds = 58;
-        else if (action.startsWith("verify ")) seconds = 34;
+        if (action.startsWith("start ")) seconds = 82;
+        else if (action.startsWith("verify ") || action.endsWith(" startup")) seconds = 34;
         else if (action.startsWith("download ")) seconds = 28;
         return shell.stream(command, new ByteArrayInputStream(input), seconds);
     }

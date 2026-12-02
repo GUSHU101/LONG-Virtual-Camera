@@ -1298,7 +1298,7 @@ public final class ProxyActivity extends Activity {
                     + getString(statusText(code.substring(preflight.length())));
         }
         return switch (code) {
-            case "response", "response_cloudflare", "response_google", "verified", "app_response" ->
+            case "response", "response_cloudflare", "response_google", "verified", "verified_fallback", "app_response" ->
                     getString(R.string.proxy_timed_result, getString(statusText(code)), elapsed);
             default -> getString(statusText(code));
         };
@@ -1308,7 +1308,7 @@ public final class ProxyActivity extends Activity {
         boolean wasRunning = proxyRunning;
         boolean wasRecovering = recoveryRequired;
         switch (status) {
-            case "routed", "verified", "verified_cloudflare", "verified_google", "route_unverified", "healthy",
+            case "routed", "verified", "verified_cloudflare", "verified_google", "verified_fallback", "route_unverified", "healthy",
                     "health_conflict", "health_conflict_unknown", "health_dns_failed", "health_probe_failed", "already_running",
                     "switched", "switch_restored", "routed_without_snapshot" -> {
                 proxyRunning = true;
@@ -1333,6 +1333,7 @@ public final class ProxyActivity extends Activity {
         return switch (status) {
             case "routed" -> R.string.proxy_routed;
             case "verified" -> R.string.proxy_verified;
+            case "verified_fallback" -> R.string.proxy_verified_fallback;
             case "response" -> R.string.proxy_response;
             case "response_cloudflare" -> R.string.proxy_response_cloudflare;
             case "response_google" -> R.string.proxy_response_google;

@@ -17,6 +17,8 @@ HEALTH_URL=health.url
 HEALTH=health.state
 START_FAILURE=start.failure
 start_phase=''
+DEFAULT_CHECK_URL=https://www.google.com/generate_204
+BACKUP_CHECK_URL=https://1.1.1.1/cdn-cgi/trace
 IFACE=lvcproxy0
 TABLE=39761
 RULE_START=8850
@@ -506,6 +508,20 @@ probe_with_cancellation() {
     [ "$reason" = response ]
 }
 
+probe_startup_link() {
+    checked_url=$1
+    shift
+    if probe_with_cancellation "$@" "$checked_url"; then return 0; fi
+    [ "$checked_url" = "$DEFAULT_CHECK_URL" ] || return 1
+    case "$reason" in
+        dns_failed|connection_failed|probe_timeout) ;;
+        *) return 1 ;;
+    esac
+    cancelled && { reason=cancelled; return 1; }
+    checked_url=$BACKUP_CHECK_URL
+    probe_with_cancellation "$@" "$checked_url"
+}
+
 check_config() {
     timeout -k 0.2 3 "$BIN" check -c "$CONFIG" >/dev/null 2>&1 || {
         case "$?" in 124|137|143) reason=config_timeout ;; *) reason=invalid_configuration ;; esac
@@ -525,6 +541,8 @@ write_tun_probe_config() {
 tun_probe() {
     write_tun_probe_config system || { reason=io; return 1; }
     if fetch "$probe" tun-check "$1"; then return 0; fi
+    # The backup target is an IP literal and already bypasses DNS.
+    [ "$1" != "$BACKUP_CHECK_URL" ] || return 1
     case "$reason" in
         dns_failed|connection_failed|probe_timeout) ;;
         *) return 1 ;;
@@ -760,12 +778,13 @@ case "$action" in
         cat > "$CONFIG"
         start_phase=config
         probe_with_cancellation check_config || fail "$reason"
+        checked_url=$url
         if [ -n "$url" ]; then
             start_phase=upstream
             valid_url "$url" || fail invalid_configuration
             printf '%s\n' "$upstream" > "$probe"
             unset upstream
-            probe_with_cancellation fetch "$probe" upstream "$url" || fail "$reason"
+            probe_startup_link "$url" fetch "$probe" upstream || fail "$reason"
         fi
         cancelled && fail cancelled
         start_phase=routes
@@ -815,7 +834,7 @@ case "$action" in
                 fi
                 if [ -n "$url" ]; then
                     start_phase=tun
-                    if ! probe_with_cancellation tun_probe "$url"; then
+                    if ! probe_startup_link "$checked_url" tun_probe; then
                         cause=$reason
                         stop_core || fail recovery_unverified
                         cancelled && fail cancelled
@@ -833,8 +852,8 @@ case "$action" in
                     startup_failure=start_core_exited
                     break
                 fi
-                if [ "${3:-manual}" = monitor ] && [ -n "$url" ]; then
-                    printf '%s\n' "$url" > "$HEALTH_URL" || { stop_core || fail recovery_unverified; fail io; }
+                if [ "${3:-manual}" = monitor ] && [ -n "$checked_url" ]; then
+                    printf '%s\n' "$checked_url" > "$HEALTH_URL" || { stop_core || fail recovery_unverified; fail io; }
                 fi
                 if ! { printf '%s\n' "$token" > "$READY.tmp" && mv -f -- "$READY.tmp" "$READY"; }; then
                     stop_core || fail recovery_unverified
@@ -843,7 +862,10 @@ case "$action" in
                 rm -f -- "$START_FAILURE" || true
                 start_timezone_watch
                 printf 'proxy_session=%s\n' "$token"
-                if [ -n "$url" ]; then echo proxy=verified; else echo proxy=routed; fi
+                if [ -z "$url" ]; then echo proxy=routed
+                elif [ "$checked_url" != "$url" ]; then echo proxy=verified_fallback
+                else echo proxy=verified
+                fi
                 exit 0
             fi
             sleep 0.25
@@ -946,7 +968,11 @@ case "$action" in
             lookup_location "${3:-profile}"
         else
             cat > "$probe"
-            probe_with_cancellation fetch "$probe" upstream "$url" || fail "$reason"
+            if [ "${3:-}" = startup ]; then
+                probe_startup_link "$url" fetch "$probe" upstream || fail "$reason"
+            else
+                probe_with_cancellation fetch "$probe" upstream "$url" || fail "$reason"
+            fi
             echo proxy=response
         fi
         ;;

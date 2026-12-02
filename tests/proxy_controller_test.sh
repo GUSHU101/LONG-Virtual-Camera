@@ -185,6 +185,12 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "tools")) {
+        const char *startup_probe = getenv("STARTUP_PROBE");
+        if (startup_probe) {
+            if (!strcmp(argv[argc - 1], "https://1.1.1.1/cdn-cgi/trace")) return 0;
+            fputs(!strcmp(startup_probe, "auth") ? "authentication failed\n" : "dial tcp: i/o timeout\n", stderr);
+            return 1;
+        }
         if (getenv("START_PROBE_TIMEOUT")) {
             fputs("dial tcp: i/o timeout\n", stderr);
             return 1;
@@ -273,6 +279,12 @@ speed_result=$(printf '{}' | SPEED_CASE=full control download)
 failure_status=$(control status blockers)
 [[ $failure_status =~ ^proxy_start_failure=upstream\ probe_timeout\ [0-9]+$'\n'proxy_blocker=none$'\n'proxy=stopped$ ]]
 rm "$root/start.failure"
+fence=$(control fence)
+default_probe='https://www.google.com/generate_204'
+[[ $(printf '%s\n{}\n' "$default_probe" | STARTUP_PROBE=timeout control test "$fence" startup) == proxy=response ]]
+[[ $(printf '%s\n{}\n' "$default_probe" | STARTUP_PROBE=timeout control test "$fence" || true) == proxy=probe_timeout ]]
+[[ $(printf '%s\n{}\n' "$default_probe" | STARTUP_PROBE=auth control test "$fence" startup || true) == proxy=auth_failed ]]
+[[ $(printf 'https://example.com/\n{}\n' | STARTUP_PROBE=timeout control test "$fence" startup || true) == proxy=probe_timeout ]]
 "$root/sing-box" run -c active.json &
 fixture_pid=$!
 for ((i = 0; i < 20; i++)); do
