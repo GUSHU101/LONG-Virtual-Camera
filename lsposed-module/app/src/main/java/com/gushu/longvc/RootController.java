@@ -180,6 +180,15 @@ final class RootController {
         return RuntimeState.parseController(result.output, scriptCurrent, hashesCurrent);
     }
 
+    String readObsVideoStatus() throws IOException, InterruptedException {
+        if (!installer.isControlScriptCurrent()) return "unknown";
+        RootShell.Result result = shell.execute(PayloadInstaller.REMOTE_SCRIPT + " obs-video-status", 4L);
+        if (!result.ok()) return "unknown";
+        String value = result.output.trim();
+        return value.equals("waiting") || value.equals("stalled") || value.matches("[0-9]{2,4}x[0-9]{2,4}")
+                ? value : "unknown";
+    }
+
     private RuntimeState replaceSource(SourceMutation mutation)
             throws IOException, InterruptedException {
         // Source staging only needs root, but status and rollback must still be

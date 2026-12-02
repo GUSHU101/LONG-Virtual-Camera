@@ -19,6 +19,7 @@ public:
   {
     Clock::time_point time;
     bool reset;
+    bool replace_tail;
   };
 
   void configure(int fps) noexcept
@@ -34,7 +35,8 @@ public:
     return now - queued > Milliseconds(200);
   }
 
-  std::optional<Deadline> schedule(int64_t pts, Clock::time_point now) noexcept
+  std::optional<Deadline> schedule(int64_t pts, Clock::time_point now,
+                                   bool queue_full = false) noexcept
   {
     if (pts < 0)
       return std::nullopt;
@@ -47,11 +49,15 @@ public:
       return std::nullopt;
 
     const auto time = last_due_ + Microseconds(change);
-    if (time > now + lead_ + Milliseconds(60) || time + Milliseconds(120) < now)
+    if (time + Milliseconds(120) < now)
       return anchor(pts, now);
     last_pts_ = pts;
+    // A burst or a full queue should keep its next display deadline. Rebasing
+    // on every burst flushes the pending frames before they get a turn.
+    if (queue_full || time > now + lead_ + Milliseconds(60))
+      return Deadline{last_due_, false, true};
     last_due_ = time;
-    return Deadline{time, false};
+    return Deadline{time, false, false};
   }
 
 private:
@@ -59,7 +65,7 @@ private:
   {
     last_pts_ = pts;
     last_due_ = now + lead_;
-    return {last_due_, true};
+    return {last_due_, true, false};
   }
 
   Milliseconds lead_{80};

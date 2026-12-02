@@ -271,14 +271,14 @@ video_frame_status() {
       split(uptime, fields, " ")
       now = fields[1] * 1000
       if (!now || n != 18 || words[1] != 1145459267 ||
-          (words[2] != 4 && words[2] != 5) || words[13] != 1 ||
+          (words[2] != 4 && words[2] != 5) || (words[13] != 0 && words[13] != 1) ||
           (words[11] == 0 && words[12] == 0)) exit 1
       w = words[3]; h = words[4]
       if (w < 16 || h < 16 || w > 3840 || h > 3840 || w % 2 || h % 2 ||
           w * h > 8294400 || words[5] != w || words[6] != w * h * 3 / 2) exit 1
       published = words[17] + words[18] * 4294967296
       if (!published || published > now + 10) exit 1
-      if (now - published > 2000) {
+      if (words[13] == 0 || now - published > 2000) {
         print "stalled"
       } else {
         printf "%dx%d\n", w, h
@@ -685,6 +685,15 @@ current_visual_mode() {
     local|obs) say "$selected_mode" ;;
     *) say local ;;
   esac
+}
+
+obs_video_status() {
+  if [ "$(current_visual_mode)" != obs ]; then
+    say unknown
+  else
+    frame_status=$(video_frame_status) || frame_status=
+    say "${frame_status:-waiting}"
+  fi
 }
 
 current_audio_mode() {
@@ -1162,6 +1171,10 @@ require_root
 action=${1:-status}
 
 case "$action" in
+  obs-video-status)
+    obs_video_status
+    exit 0
+    ;;
   status)
     acquire_lock
     print_status

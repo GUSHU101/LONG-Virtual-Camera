@@ -204,6 +204,11 @@ struct ShmOut
     auto* hd = (cr_feed_header*) map;
     if (!cr_feed_claim_write(hd, cur_wi, &slot))
       return nullptr;
+    return slot_data(slot);
+  }
+
+  uint8_t* slot_data(uint32_t slot) noexcept
+  {
     return static_cast<uint8_t*>(map) + cr_feed_slot_offset(slot_bytes, slot);
   }
 
@@ -665,12 +670,12 @@ public:
     // If the receiver was preempted, publish the newest frame already due
     // instead of replacing the visible slot several times in a burst.
     while (pending_count > 1 && pending[(pending_head + 1) % pending.size()].due <= now)
-      discard_pending();
+      discard_pending(coalesced_drops);
     // A frozen feeder may resume with old writer slots still reserved.
     // Never give an expired image a new publication timestamp.
     if (cr::feed::VideoPlayoutClock::expired(pending[pending_head].queued, now))
     {
-      discard_pending();
+      discard_pending(expired_drops);
       return;
     }
     const auto frame = take_pending();
@@ -682,7 +687,7 @@ public:
   {
     shm.revoke_frame();
     while (pending_count)
-      discard_pending();
+      discard_pending(reset_drops);
     playout.reset();
   }
 
@@ -703,10 +708,10 @@ private:
     return frame;
   }
 
-  void discard_pending() noexcept
+  void discard_pending(uint64_t& reason) noexcept
   {
     shm.discard_slot(take_pending().slot);
-    ++playout_drops;
+    ++reason;
   }
 
   void publish_slot(uint32_t slot, uint32_t color, uint64_t wait_us) noexcept
@@ -716,43 +721,45 @@ private:
     playout_wait_us += wait_us;
     longest_wait_us = std::max(longest_wait_us, wait_us);
     if (published_count <= 3 || (published_count % 120) == 0)
-      CR_FEED_LOGI("h264: published frame #%llu (in=%llu slot_busy=%llu input_unavailable=%llu playout_drop=%llu wait_mean_ms=%llu wait_max_ms=%llu)",
+      CR_FEED_LOGI("h264: published frame #%llu (in=%llu slot_busy=%llu input_unavailable=%llu playout_drop=%llu wait_mean_ms=%llu wait_max_ms=%llu coalesced=%llu expired=%llu timestamp=%llu reset=%llu)",
                    static_cast<unsigned long long>(published_count),
                    static_cast<unsigned long long>(in_count),
                    static_cast<unsigned long long>(slot_busy_count),
                    static_cast<unsigned long long>(input_deadline_misses),
-                   static_cast<unsigned long long>(playout_drops),
+                   static_cast<unsigned long long>(coalesced_drops + expired_drops + timestamp_drops + reset_drops),
                    static_cast<unsigned long long>(playout_wait_us / published_count / 1000),
-                   static_cast<unsigned long long>(longest_wait_us / 1000));
+                   static_cast<unsigned long long>(longest_wait_us / 1000),
+                   static_cast<unsigned long long>(coalesced_drops),
+                   static_cast<unsigned long long>(expired_drops),
+                   static_cast<unsigned long long>(timestamp_drops),
+                   static_cast<unsigned long long>(reset_drops));
   }
 
   template<typename Convert>
   void stage_decoded(int64_t pts, const Convert& convert)
   {
     const auto now = Clock::now();
-    const auto next = paced ? playout.schedule(pts, now) :
+    publish_due(now);
+    const auto next = paced ? playout.schedule(pts, now, pending_count == pending.size()) :
         std::optional<cr::feed::VideoPlayoutClock::Deadline>{};
     if (paced)
     {
       if (!next)
       {
-        ++playout_drops;
+        ++timestamp_drops;
         return;
       }
       if (next->reset)
         while (pending_count)
-          discard_pending();
-      if (pending_count == pending.size())
-        discard_pending();
+          discard_pending(reset_drops);
     }
 
-    uint32_t slot = 0;
-    auto* dest = shm.reserve_slot(slot);
-    if (!dest && pending_count > 1)
-    {
-      discard_pending();
-      dest = shm.reserve_slot(slot);
-    }
+    // A queued slot is still private to this writer. Reuse the last slot for
+    // the newer image and preserve the deadlines of earlier queued frames.
+    PendingFrame* tail = next && next->replace_tail && pending_count
+        ? &pending[(pending_head + pending_count - 1) % pending.size()] : nullptr;
+    uint32_t slot = tail ? tail->slot : 0;
+    auto* dest = tail ? shm.slot_data(slot) : shm.reserve_slot(slot);
     if (!dest)
     {
       ++slot_busy_count;
@@ -768,7 +775,14 @@ private:
                    output_w, output_h, output_w, output_w, 0);
     }
 
-    if (next)
+    if (tail)
+    {
+      tail->queued = now;
+      tail->color = color_flags;
+      ++coalesced_drops;
+      publish_due(Clock::now());
+    }
+    else if (next)
     {
       pending[(pending_head + pending_count) % pending.size()] =
           {next->time, now, slot, color_flags};
@@ -800,7 +814,10 @@ private:
   std::array<PendingFrame, CR_FEED_NUM_SLOTS - 1> pending{};
   size_t pending_head = 0;
   size_t pending_count = 0;
-  uint64_t playout_drops = 0;
+  uint64_t coalesced_drops = 0;
+  uint64_t expired_drops = 0;
+  uint64_t timestamp_drops = 0;
+  uint64_t reset_drops = 0;
   uint64_t playout_wait_us = 0;
   uint64_t longest_wait_us = 0;
   SdrColorAspects coded_color;

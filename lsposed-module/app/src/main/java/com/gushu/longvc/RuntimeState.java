@@ -157,7 +157,7 @@ final class RuntimeState {
         return photoEnabled && videoFeederReady && cameraHookReady && !videoFrameSize.isEmpty();
     }
 
-    private static boolean videoBelow1080(String size) {
+    static boolean videoBelow1080(String size) {
         if (size.isEmpty()) return false;
         int separator = size.indexOf('x');
         int width = Integer.parseInt(size.substring(0, separator));

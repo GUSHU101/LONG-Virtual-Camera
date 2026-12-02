@@ -11,6 +11,8 @@ import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.format.DateFormat;
 import android.view.View;
 import android.widget.Button;
@@ -26,6 +28,8 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
@@ -44,6 +48,7 @@ public final class MainActivity extends Activity
     private static final String APPEARANCE = "studio_appearance";
     private static final String LIGHT = "light";
     private static final long STATUS_MAX_AGE_MS = 15_000L;
+    private static final long LIVE_VIDEO_INTERVAL_MS = 2_000L;
 
     private enum VisualChoice {
         VIDEO(R.id.choose_video), IMAGE(R.id.choose_image), OBS(R.id.choose_obs);
@@ -55,6 +60,12 @@ public final class MainActivity extends Activity
     private RootController rootController;
     private StudioOperations operations;
     private final Consumer<StudioOperations.Snapshot> operationListener = this::renderOperation;
+    private final Handler liveVideoUi = new Handler(Looper.getMainLooper());
+    private final ExecutorService liveVideoWorker = Executors.newSingleThreadExecutor();
+    private final Runnable liveVideoTick = this::pollLiveVideo;
+    private Future<?> liveVideoRead;
+    private String liveObsStatus;
+    private int liveVideoSession;
     private DashboardView dashboard;
     private StudioPreview studioPreview;
     private StudioEvents studioEvents;
@@ -279,6 +290,39 @@ public final class MainActivity extends Activity
         // cannot take the operation slot from the pending user import.
         if (!documentPickerOpen && !busy && !emergencyBusy && !hasUnseenOperation
                 && needsForegroundRefresh(latest)) refreshOnEntry();
+        liveVideoUi.post(liveVideoTick);
+    }
+
+    private void pollLiveVideo() {
+        liveVideoUi.postDelayed(liveVideoTick, LIVE_VIDEO_INTERVAL_MS);
+        RuntimeState state = lastState;
+        if (busy || emergencyBusy || !dashboard.showsMediaStatus()
+                || state == null || !state.controllerVerified || !state.visualUsesObs()
+                || (!state.cameraEnabled && !state.photoEnabled)
+                || (liveVideoRead != null && !liveVideoRead.isDone())) return;
+        int session = liveVideoSession;
+        StudioOperations.Snapshot operation = operations.latest();
+        liveVideoRead = liveVideoWorker.submit(() -> {
+            String status;
+            try {
+                status = rootController.readObsVideoStatus();
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (IOException unavailable) {
+                status = "unknown";
+            }
+            String result = status;
+            liveVideoUi.post(() -> {
+                if (session != liveVideoSession || lastState != state || operations.latest() != operation
+                        || busy || emergencyBusy || !dashboard.showsMediaStatus() || result.equals(liveObsStatus)) return;
+                liveObsStatus = result;
+                renderOverview(state);
+                renderOutputStatuses();
+                runtimeDetails.setText(buildSummary(state));
+                obsConfiguration.setText(formatObsConfiguration(state));
+            });
+        });
     }
 
     private static boolean needsForegroundRefresh(StudioOperations.Snapshot latest) {
@@ -314,6 +358,11 @@ public final class MainActivity extends Activity
 
     @Override
     protected void onStop() {
+        ++liveVideoSession;
+        liveVideoUi.removeCallbacks(liveVideoTick);
+        if (liveVideoRead != null) liveVideoRead.cancel(true);
+        liveVideoRead = null;
+        liveObsStatus = null;
         LongVcApplication.removeServiceStateListener(this);
         operations.detach(operationListener);
         studioPreview.stop();
@@ -323,6 +372,7 @@ public final class MainActivity extends Activity
     @Override
     protected void onDestroy() {
         destroyed = true;
+        liveVideoWorker.shutdownNow();
         dashboard.close();
         studioPreview.close();
         super.onDestroy();
@@ -652,6 +702,7 @@ public final class MainActivity extends Activity
     }
 
     private void publishState(RuntimeState state, long readAt) {
+        liveObsStatus = null;
         lastState = state;
         if (state == null) {
             statusUpdated.setText(R.string.status_not_read);
@@ -768,6 +819,7 @@ public final class MainActivity extends Activity
 
     private void renderOverview(RuntimeState state) {
         boolean verified = state != null && state.root && state.controllerVerified;
+        String frameSize = verified ? currentVideoSize(state) : "";
         int heading = R.string.overview_unknown;
         if (state != null && !state.root) heading = R.string.overview_root_required;
         else if (state != null && !verified) heading = R.string.overview_verify_payload;
@@ -776,8 +828,8 @@ public final class MainActivity extends Activity
             else if (!state.visualSourceReady) heading = R.string.overview_select_source;
             else if (!state.cameraEnabled && !state.photoEnabled) heading = R.string.overview_standby;
             else if (!state.cameraHookReady) heading = R.string.overview_waiting_hook;
-            else if (state.videoChannelStalled) heading = R.string.overview_video_stalled;
-            else if (!state.videoFeederReady || state.videoFrameSize.isEmpty()) heading = R.string.overview_waiting_frames;
+            else if (videoInputStalled(state)) heading = R.string.overview_video_stalled;
+            else if (frameSize.isEmpty()) heading = R.string.overview_waiting_frames;
             else heading = R.string.overview_ready;
         }
         overviewState.setText(heading);
@@ -793,11 +845,13 @@ public final class MainActivity extends Activity
         overviewBadge.setTextColor(getColor(ready ? R.color.accent_ink
                 : badge == R.string.studio_status_waiting ? R.color.warning : R.color.ink_muted));
         if (ready) {
-            overviewDescription.setText(getString(state.videoInputBelow1080
+            overviewDescription.setText(getString(RuntimeState.videoBelow1080(frameSize)
                             ? R.string.video_input_quality_hint : R.string.studio_ready_hint,
-                    state.videoFrameSize.replace("x", " × ")));
+                    frameSize.replace("x", " × ")));
         } else if (heading == R.string.overview_video_stalled) {
             overviewDescription.setText(R.string.overview_video_stalled_detail);
+        } else if (heading == R.string.overview_waiting_frames && state.visualUsesObs()) {
+            overviewDescription.setText(obsWaitingMessage());
         } else {
             overviewDescription.setText(!verified ? R.string.studio_state_description
                     : awaitingOutput ? R.string.studio_source_only : R.string.studio_outputs_idle);
@@ -931,9 +985,10 @@ public final class MainActivity extends Activity
     private String buildSummary(RuntimeState state) {
         if (!state.root) return "Root 无法确认，运行状态未知。\n" + state.raw;
         if (!state.controllerVerified) return "当前 APK 的控制器未校验，运行状态未知。";
+        String frameSize = currentVideoSize(state);
         return "输入源：" + sourceLabel(state)
-                + (state.videoFrameSize.isEmpty() ? "" : "\n" + getString(
-                    R.string.video_decoded_size, state.videoFrameSize.replace("x", " × ")))
+                + (frameSize.isEmpty() ? "" : "\n" + getString(
+                    R.string.video_decoded_size, frameSize.replace("x", " × ")))
                 + "\n全局相机：" + cameraState(state, state.cameraEnabled)
                 + "\n照片替换：" + photoState(state)
                 + "\n虚拟麦克风：" + microphoneState(state)
@@ -950,6 +1005,12 @@ public final class MainActivity extends Activity
 
     private String cameraState(RuntimeState state, boolean enabled) {
         if (!enabled) return "关闭";
+        if (state.visualUsesObs() && liveObsStatus != null) {
+            if (!state.cameraHookReady) return "等待 cameraserver hook";
+            if (videoInputStalled(state)) return getString(R.string.overview_video_stalled_detail);
+            if (currentVideoSize(state).isEmpty()) return getString(obsWaitingMessage());
+            return "载荷已接入，OBS 有新帧";
+        }
         if (!state.videoFeederReady) return state.visualUsesObs()
                 ? "等待启动电脑拉流" : "等待本地媒体解码器";
         if (!state.cameraHookReady) return "等待 cameraserver hook";
@@ -964,11 +1025,11 @@ public final class MainActivity extends Activity
         if (!state.photoEnabled && state.cameraHealthy()) {
             return "关闭，预览可替换，照片仍使用原生相机";
         }
-        if (!state.photoHealthy()) {
+        if (!state.photoEnabled || !state.cameraHookReady || currentVideoSize(state).isEmpty()) {
             return cameraState(state, state.photoEnabled);
         }
-        if (state.cameraQueuedJpeg > 0) return "已向相机提交替换 JPEG";
-        if (state.cameraQueuedRawTen > 0) return "已向相机提交替换 RAW10 帧";
+        if (state.cameraQueuedJpeg > 0) return "本次相机服务累计提交过替换 JPEG";
+        if (state.cameraQueuedRawTen > 0) return "本次相机服务累计提交过替换 RAW10 帧";
         return "等待相机请求兼容的照片输出";
     }
 
@@ -1031,13 +1092,31 @@ public final class MainActivity extends Activity
         String input;
         if (!useVideo && !useAudio) {
             input = "开启使用此来源的输出后，手机开始拉流。";
-        } else if (!state.obsPullRunning) {
+        } else if (!state.obsPullRunning && (!useVideo || liveObsStatus == null)) {
             input = "拉流进程未启动，请刷新状态。";
         } else {
-            input = "H.264 " + (useVideo ? state.videoChannelReady ? "已收到" : "等待视频" : "未启用")
+            input = "H.264 " + (useVideo ? !currentVideoSize(state).isEmpty() ? "已收到新帧"
+                    : videoInputStalled(state) ? "画面中断" : "等待视频" : "未启用")
                     + " · AAC " + (useAudio ? state.audioChannelReady ? "已收到" : "等待音频" : "未启用");
         }
         return getString(R.string.obs_address_configured) + "\n" + input;
+    }
+
+    private String currentVideoSize(RuntimeState state) {
+        if (!state.visualUsesObs() || liveObsStatus == null) return state.videoFrameSize;
+        return switch (liveObsStatus) {
+            case "unknown", "waiting", "stalled" -> "";
+            default -> liveObsStatus;
+        };
+    }
+
+    private boolean videoInputStalled(RuntimeState state) {
+        return state.visualUsesObs() && liveObsStatus != null
+                ? "stalled".equals(liveObsStatus) : state.videoChannelStalled;
+    }
+
+    private int obsWaitingMessage() {
+        return "unknown".equals(liveObsStatus) ? R.string.obs_live_status_unavailable : R.string.obs_live_frame_waiting;
     }
 
     private static String sourceLabel(RuntimeState state) {

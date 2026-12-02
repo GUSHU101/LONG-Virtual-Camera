@@ -36,6 +36,8 @@
     <string name="overview_waiting_frames">等待输入帧</string>
     <string name="overview_video_stalled">输入画面已停帧</string>
     <string name="overview_video_stalled_detail">超过 2 秒未收到新画面，当前使用原生相机。收到合格的新帧后继续替换。</string>
+    <string name="obs_live_status_unavailable">暂时无法确认 OBS 是否有新帧</string>
+    <string name="obs_live_frame_waiting">正在等待 OBS 新帧，相机可能显示原生画面</string>
     <string name="video_input_quality_hint">已收到 %1$s 的替换输入帧。更高分辨率的素材可保留更多细节。</string>
     <string name="open_source_settings">配置来源</string>
     <string name="change_source">更换来源</string>

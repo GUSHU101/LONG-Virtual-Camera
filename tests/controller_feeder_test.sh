@@ -81,11 +81,13 @@ printf '\001\000\000\000' | dd of="$DATA/feed" bs=1 seek=48 conv=notrunc 2>/dev/
 channel_has_header "$DATA/feed" 44465243 48
 printf '1.50 0.00\n' > "$PROC_ROOT/uptime"
 if video_frame_status; then exit 1; fi
+[[ $(obs_video_status) == waiting ]]
 printf 'CRFD\004\000\000\000\200\007\000\000\070\004\000\000\200\007\000\000\000\166\057\000' |
   dd of="$DATA/feed" bs=1 conv=notrunc 2>/dev/null
 printf '\001' | dd of="$DATA/feed" bs=1 seek=40 conv=notrunc 2>/dev/null
 printf '\350\003' | dd of="$DATA/feed" bs=1 seek=64 conv=notrunc 2>/dev/null
 [[ $(video_frame_status) == 1920x1080 ]]
+[[ $(obs_video_status) == 1920x1080 ]]
 [[ $(print_status | awk -F= '$1=="video_channel_ready"{print $2}') == 0 ]]
 [[ $(print_status) != *video_frame_size=* ]]
 
@@ -97,6 +99,10 @@ status=$(print_status)
 [[ $status != *video_frame_size=* ]]
 printf '\034\014' | dd of="$DATA/feed" bs=1 seek=64 conv=notrunc 2>/dev/null
 [[ $(print_status) == *$'\nvideo_frame_size=1920x1080\n'* ]]
+printf '\000' | dd of="$DATA/feed" bs=1 seek=48 conv=notrunc 2>/dev/null
+[[ $(obs_video_status) == stalled ]]
+printf '\001' | dd of="$DATA/feed" bs=1 seek=48 conv=notrunc 2>/dev/null
+[[ $(obs_video_status) == 1920x1080 ]]
 fixture_pids=''
 
 nohup() { :; }

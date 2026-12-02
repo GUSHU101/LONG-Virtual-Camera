@@ -114,6 +114,10 @@ final class DashboardView {
         return true;
     }
 
+    boolean showsMediaStatus() {
+        return current != Page.SETTINGS;
+    }
+
     void close() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && current != Page.CONTROL) {
             activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backToControl);

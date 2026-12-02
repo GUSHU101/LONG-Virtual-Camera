@@ -72,6 +72,31 @@ static void verify_video_playout()
   assert(Playout::expired(start, start + 3s));
 }
 
+static void verify_playout_under_bursts()
+{
+  using namespace std::chrono_literals;
+  using Playout = cr::feed::VideoPlayoutClock;
+  const Playout::Clock::time_point start{};
+  Playout video;
+  video.configure(50);
+  assert(video.schedule(0, start)->time == start + 48ms);
+  assert(video.schedule(20'000, start + 1ms)->time == start + 68ms);
+  assert(video.schedule(40'000, start + 2ms)->time == start + 88ms);
+  const auto tail = video.schedule(60'000, start + 3ms);
+  assert(tail && tail->time == start + 108ms && !tail->replace_tail);
+  for (int frame = 4; frame <= 12; ++frame)
+  {
+    const auto burst = video.schedule(frame * 20'000, start + 4ms, true);
+    assert(burst && burst->replace_tail && !burst->reset && burst->time == tail->time);
+  }
+  const auto resumed = video.schedule(260'000, start + 80ms);
+  assert(resumed && !resumed->reset && !resumed->replace_tail && resumed->time == start + 128ms);
+  const auto lead_overflow = video.schedule(320'000, start + 80ms);
+  assert(lead_overflow && !lead_overflow->replace_tail && lead_overflow->time == start + 188ms);
+  const auto capped = video.schedule(340'000, start + 80ms);
+  assert(capped && capped->replace_tail && !capped->reset && capped->time == lead_overflow->time);
+}
+
 int main()
 {
   using namespace std::chrono_literals;
@@ -92,4 +117,5 @@ int main()
   assert(audio.expired(2, start + 12s, 2s));
   verify_playback_freshness();
   verify_video_playout();
+  verify_playout_under_bursts();
 }
