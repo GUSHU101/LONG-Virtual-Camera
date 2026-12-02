@@ -97,6 +97,14 @@ final class MediaSourceManager {
         return "obs".equals(config.audioMode) && url.equals(config.obsUrl);
     }
 
+    Uri obsPreviewAddress() throws IOException, InterruptedException {
+        SourceConfig config = readConfig().config;
+        if (!"obs".equals(config.visualMode) || !validObsUrl(config.obsUrl)) {
+            throw new IOException("OBS preview source unavailable");
+        }
+        return Uri.parse(config.obsUrl);
+    }
+
     private static String resolveObsUrl(String requested, SourceConfig config) throws IOException {
         String url = requested.trim();
         if (url.isEmpty()) url = config.obsUrl;

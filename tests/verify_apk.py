@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 from pathlib import Path
+from struct import unpack_from
 import sys
 from zipfile import ZipFile
 
@@ -66,8 +67,21 @@ def verify(apk: Path) -> None:
             raise ValueError("Missing sing-box license")
         if b"https://github.com/SagerNet/sing-box/tree/" not in archive.read(proxy + "SOURCE"):
             raise ValueError("Missing sing-box source information")
+        preview = archive.read("lib/arm64-v8a/librtmp-jni.so")
+        if preview[:6] != b"\x7fELF\x02\x01" or preview[18:20] != b"\xb7\x00":
+            raise ValueError("The preview library is not a little-endian ARM64 ELF binary")
+        phoff = unpack_from("<Q", preview, 32)[0]
+        entry_size, num_entries = unpack_from("<HH", preview, 54)
+        loads = [offset for offset in range(phoff, phoff + num_entries * entry_size, entry_size)
+                 if unpack_from("<I", preview, offset)[0] == 1]
+        if not loads or any(unpack_from("<Q", preview, offset + 48)[0] < 16_384 for offset in loads):
+            raise ValueError("The preview library does not support 16 KiB page alignment")
+        license_path = "assets/licenses/rtmp-preview/"
+        for name in ("Apache-2.0.txt", "librtmp-LGPL-2.1.txt", "SOURCE.txt"):
+            if not archive.read(license_path + name):
+                raise ValueError(f"Missing RTMP preview attribution: {name}")
 
 
 if __name__ == "__main__":
     verify(Path(sys.argv[1]))
-    print("APK scope, camera and proxy ARM64 payloads, and SHA-256 manifests verified")
+    print("APK scope, camera and proxy ARM64 payloads, SHA-256 manifests, and RTMP preview library verified")

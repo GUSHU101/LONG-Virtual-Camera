@@ -15,6 +15,7 @@
             tools:targetApi="28"
             android:accessibilityHeading="true" />
         <TextView
+            android:id="@+id/visual_source_choices"
             style="@style/SectionTitle"
             android:text="@string/visual_input"
             tools:targetApi="28"

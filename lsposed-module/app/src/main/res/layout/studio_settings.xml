@@ -130,22 +130,5 @@
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
-        <LinearLayout
-            style="@style/Card">
-            <TextView
-                style="@style/SectionTitle"
-                android:text="@string/safe_recovery"
-                tools:targetApi="28"
-                android:accessibilityHeading="true" />
-            <TextView
-                style="@style/BodyText"
-                android:text="@string/stop_confirmation_message"
-                android:layout_marginTop="@dimen/space_small" />
-            <Button
-                android:id="@+id/settings_stop_button"
-                style="@style/DangerButton"
-                android:text="@string/stop_all"
-                android:layout_marginTop="@dimen/card_gap" />
-        </LinearLayout>
     </LinearLayout>
 </ScrollView>

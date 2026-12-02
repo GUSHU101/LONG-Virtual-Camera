@@ -14,6 +14,7 @@ import android.window.OnBackInvokedDispatcher;
 
 final class DashboardView {
     private static final String SELECTED_PAGE = "dashboard_page";
+    private static final String RETURN_PAGE = "dashboard_return";
 
     enum Page {
         CONTROL(R.id.control_page, R.id.nav_control),
@@ -42,34 +43,43 @@ final class DashboardView {
     private final Runnable onPageLeaving;
     private final OnBackInvokedCallback backToControl;
     private Page current;
+    private Page returnPage;
     private Notice notice = Notice.NONE;
 
     DashboardView(Activity activity, Bundle savedState, Runnable onPageLeaving) {
         this.activity = activity;
         this.onPageLeaving = onPageLeaving;
         backToControl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                ? () -> show(Page.CONTROL) : null;
+                ? () -> returnToControl() : null;
         banner = activity.findViewById(R.id.feedback_banner);
         feedback = activity.findViewById(R.id.feedback_text);
         progress = activity.findViewById(R.id.feedback_progress);
         detailsButton = activity.findViewById(R.id.feedback_details);
         operationCard = activity.findViewById(R.id.operation_card);
         operationLog = activity.findViewById(R.id.operation_log);
-        detailsButton.setOnClickListener(view -> openDiagnostics());
+        detailsButton.setOnClickListener(view -> openDiagnosticsAt(R.id.operation_card));
         for (Page page : Page.values()) {
             activity.findViewById(page.tabId).setOnClickListener(view -> show(page));
         }
         Page[] pages = Page.values();
         int index = savedState == null ? 0 : savedState.getInt(SELECTED_PAGE);
         show(index >= 0 && index < pages.length ? pages[index] : Page.CONTROL);
+        int origin = savedState == null ? -1 : savedState.getInt(RETURN_PAGE, -1);
+        if (origin >= 0 && origin < pages.length && pages[origin] != current) returnPage = pages[origin];
         applyInsets(activity.findViewById(R.id.dashboard_root));
     }
 
     void save(Bundle state) {
         state.putInt(SELECTED_PAGE, current.ordinal());
+        if (returnPage != null) state.putInt(RETURN_PAGE, returnPage.ordinal());
     }
 
     void show(Page next) {
+        returnPage = null;
+        switchTo(next);
+    }
+
+    private void switchTo(Page next) {
         if (current == next) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             OnBackInvokedDispatcher back = activity.getOnBackInvokedDispatcher();
@@ -83,8 +93,8 @@ final class DashboardView {
         if (current == Page.SOURCES) {
             View focused = activity.getCurrentFocus();
             if (focused != null) {
-                activity.getSystemService(InputMethodManager.class)
-                        .hideSoftInputFromWindow(focused.getWindowToken(), 0);
+                InputMethodManager keyboard = activity.getSystemService(InputMethodManager.class);
+                if (keyboard != null) keyboard.hideSoftInputFromWindow(focused.getWindowToken(), 0);
                 focused.clearFocus();
             }
         }
@@ -98,8 +108,9 @@ final class DashboardView {
     }
 
     boolean returnToControl() {
-        if (current == Page.CONTROL) return false;
-        show(Page.CONTROL);
+        if (returnPage != null) show(returnPage);
+        else if (current != Page.CONTROL) show(Page.CONTROL);
+        else return false;
         return true;
     }
 
@@ -109,16 +120,29 @@ final class DashboardView {
         }
     }
 
-    void openDiagnostics() {
-        openDiagnosticsAt(0);
+    void openDiagnosticsAt(int anchor) {
+        openAt(Page.DIAGNOSTICS, anchor);
     }
 
-    void openDiagnosticsAt(int anchor) {
-        show(Page.DIAGNOSTICS);
-        ScrollView page = activity.findViewById(R.id.diagnostics_page);
+    void openSourcesAt(int anchor) {
+        openAt(Page.SOURCES, anchor);
+    }
+
+    private void openAt(Page destination, int anchor) {
+        if (current != destination) {
+            returnPage = current;
+            switchTo(destination);
+        }
+        ScrollView page = activity.findViewById(destination.contentId);
         page.post(() -> {
-            View target = anchor == 0 ? null : page.findViewById(anchor);
-            page.scrollTo(0, target == null ? 0 : target.getTop());
+            if (current != destination) return;
+            View target = page.findViewById(anchor);
+            if (target != null && target.getVisibility() == View.VISIBLE) {
+                android.graphics.Rect bounds = new android.graphics.Rect();
+                target.getDrawingRect(bounds);
+                page.offsetDescendantRectToMyCoords(target, bounds);
+                page.scrollTo(0, bounds.top);
+            }
         });
     }
 

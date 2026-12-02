@@ -53,6 +53,8 @@ SOCKS5、HTTP 或 HTTPS 可在「上游主机」粘贴 `主机:端口:账号:密
 
 ## OBS 与画面分辨率
 
+在「媒体 → 媒体监视器」点「播放预览」可静音查看已保存的 OBS 拉流画面或最近导入的本地素材。点击「停止预览」、离开媒体页或切到后台会停止播放。媒体监视器可以独立查看来源。
+
 Windows x64 的 OBS 可用 Lua 脚本自动管理本机 MediaMTX。解压官方 MediaMTX 后，在 OBS「工具 → 脚本」加载 `longvc-mediamtx.lua`，选择 `mediamtx.exe`，再点「启动 / 应用中继设置」。勾选「沿用 OBS 本机推流地址」可从已有 OBS 设置读取端口与流路径。脚本配置随 OBS 场景集合保存。 [配置与排查](tools/obs/README.md) · [MediaMTX 下载](https://mediamtx.org/docs/kickoff/install)
 
 1. 在 OBS「设置 → 直播」选择「自定义」，服务器填 `rtmp://127.0.0.1:1935/longvc`，推流码留空。视频使用 H.264，然后开始推流。 [OBS 推流示例](https://mediamtx.org/docs/publish/obs-studio)

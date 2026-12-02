@@ -5,4 +5,7 @@
     *;
 }
 -keep class com.gushu.longvc.LongVcApplication { *; }
+-keepclasseswithmembernames class io.antmedia.rtmp_client.RtmpClient {
+    native <methods>;
+}
 -keepattributes *Annotation*

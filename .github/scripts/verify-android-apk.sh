@@ -53,4 +53,5 @@ elif [[ "$channel" == production ]]; then
 fi
 
 python3 tests/verify_apk.py "$apk"
+"$tools/zipalign" -c -P 16 4 "$apk"
 printf 'APK verified for %s %s (%s). Signer SHA-256 %s\n' "$package" "$version" "$version_code" "$signer"

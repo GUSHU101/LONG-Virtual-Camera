@@ -184,10 +184,5 @@
                 android:orientation="vertical"
                 android:id="@+id/event_rows" />
         </LinearLayout>
-        <Button
-            android:id="@+id/monitor_stop_button"
-            style="@style/DangerButton"
-            android:text="@string/stop_all"
-            android:layout_marginTop="@dimen/card_gap" />
     </LinearLayout>
 </ScrollView>

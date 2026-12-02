@@ -70,8 +70,6 @@ public final class MainActivity extends Activity
     private TextView overviewAudio;
     private TextView overviewBadge;
     private TextView overviewDescription;
-    private TextView workbenchDevice;
-    private TextView workbenchServices;
     private TextView monitorHealth;
     private TextView cameraStatus;
     private TextView photoStatus;
@@ -94,7 +92,7 @@ public final class MainActivity extends Activity
     private Button configureObsButton;
     private Button phoneMicButton;
     private Button selectObsAudioButton;
-    private View[] recoveryButtons;
+    private View stopButton;
     private VisualChoice visualChoice;
     private boolean sourcePanelChosen;
     private boolean rendering;
@@ -123,7 +121,7 @@ public final class MainActivity extends Activity
                 && savedInstanceState.getBoolean(PICKER_OPEN);
         setContentView(R.layout.activity_main);
         studioEvents = new StudioEvents(this, savedInstanceState);
-        studioPreview = new StudioPreview(this, this::refreshOnEntry);
+        studioPreview = new StudioPreview(this);
         dashboard = new DashboardView(this, savedInstanceState, studioPreview::stop);
         rootController = new RootController(getApplicationContext());
         operations = ((LongVcApplication) getApplication()).studioOperations();
@@ -139,8 +137,6 @@ public final class MainActivity extends Activity
         overviewAudio = findViewById(R.id.overview_audio);
         overviewBadge = findViewById(R.id.overview_badge);
         overviewDescription = findViewById(R.id.overview_description);
-        workbenchDevice = findViewById(R.id.workbench_device);
-        workbenchServices = findViewById(R.id.workbench_services);
         monitorHealth = findViewById(R.id.monitor_health);
         overviewAction = findViewById(R.id.overview_action);
         cameraStatus = findViewById(R.id.camera_status);
@@ -165,8 +161,7 @@ public final class MainActivity extends Activity
         }
         rootButton = findViewById(R.id.root_button);
         installButton = findViewById(R.id.install_button);
-        recoveryButtons = new View[]{findViewById(R.id.stop_button), findViewById(R.id.header_stop_button),
-                findViewById(R.id.monitor_stop_button), findViewById(R.id.settings_stop_button)};
+        stopButton = findViewById(R.id.header_stop_button);
         scopeButton = findViewById(R.id.scope_button);
         refreshButton = findViewById(R.id.refresh_button);
         selectVideoButton = findViewById(R.id.select_video_button);
@@ -225,7 +220,7 @@ public final class MainActivity extends Activity
                 RootController::requestRootAndReadStatus));
         installButton.setOnClickListener(view -> runOperation("正在校验并安装 ARM64 载荷…",
                 RootController::installAndReadStatus));
-        for (View button : recoveryButtons) button.setOnClickListener(view -> confirmStop());
+        stopButton.setOnClickListener(view -> confirmStop());
         refreshButton.setOnClickListener(view -> {
             renderFramework();
             runOperation(getString(R.string.runtime_read_pending), RootController::requestRootAndReadStatus);
@@ -266,8 +261,8 @@ public final class MainActivity extends Activity
                     controller -> audioOnly ? controller.configureObsAudio(url)
                             : controller.configureObs(url, useObsAudio));
         });
-        overviewAction.setOnClickListener(view -> dashboard.show(DashboardView.Page.SOURCES));
-        findViewById(R.id.device_details).setOnClickListener(view -> dashboard.openDiagnostics());
+        overviewAction.setOnClickListener(view -> dashboard.openSourcesAt(R.id.visual_source_choices));
+        findViewById(R.id.overview_preview).setOnClickListener(view -> dashboard.openSourcesAt(R.id.source_preview));
         bindSettings();
 
         renderState(null);
@@ -388,6 +383,15 @@ public final class MainActivity extends Activity
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == StudioPreview.LOCAL_NETWORK_REQUEST) {
+            studioPreview.onLocalNetworkPermissionResult(results.length > 0
+                    && results[0] == PackageManager.PERMISSION_GRANTED);
+        }
+    }
+
+    @Override
     public void onServiceStateChanged(XposedService service) {
         xposedService = service;
         runOnUiThreadIfAlive(this::renderFramework);
@@ -434,7 +438,6 @@ public final class MainActivity extends Activity
             recreate();
         };
         findViewById(R.id.change_theme).setOnClickListener(changeTheme);
-        findViewById(R.id.theme_action).setOnClickListener(changeTheme);
         findViewById(R.id.settings_authorization).setOnClickListener(
                 view -> dashboard.openDiagnosticsAt(R.id.authorization_card));
         findViewById(R.id.settings_components).setOnClickListener(
@@ -564,6 +567,7 @@ public final class MainActivity extends Activity
             }
             case AUDIO_IMPORTED -> announceMediaSaved();
             case OBS_SAVED -> {
+                studioPreview.stop();
                 obsAudioEdited = false;
                 obsUrlInput.getText().clear();
             }
@@ -702,7 +706,7 @@ public final class MainActivity extends Activity
         rootButton.setEnabled(!blocked);
         installButton.setEnabled(!blocked && rootReady);
         // Emergency recovery remains actionable during a long media import.
-        for (View button : recoveryButtons) button.setEnabled(!emergencyBusy);
+        stopButton.setEnabled(!emergencyBusy);
         refreshButton.setEnabled(!blocked);
         scopeButton.setEnabled(!blocked && canRequestSystemScope);
         selectVideoButton.setEnabled(!blocked && rootReady);
@@ -719,7 +723,6 @@ public final class MainActivity extends Activity
         selectObsAudioButton.setText(rootReady && lastState.audioUsesObs() && lastState.obsConfigured
                 ? R.string.studio_selected : R.string.studio_select);
         studioPreview.setBusy(blocked);
-        findViewById(R.id.theme_action).setEnabled(!blocked);
         findViewById(R.id.change_theme).setEnabled(!blocked);
     }
 
@@ -807,17 +810,6 @@ public final class MainActivity extends Activity
                 : state == null ? R.string.overview_unknown : state.root
                     ? R.string.overview_verify_payload : R.string.overview_root_required;
         monitorHealth.setText(device);
-        renderDeviceAuthorization();
-        int services = R.string.overview_unknown;
-        if (verified) {
-            if (state.cameraEnabled || state.photoEnabled || state.micEnabled) {
-                services = R.string.studio_active_services;
-            } else if (state.cameraRuntimeStock && state.audioRuntimeStock && state.feedersIdle
-                    && state.modeMarkersClear) {
-                services = R.string.studio_stock_services;
-            }
-        }
-        workbenchServices.setText(services);
         overviewAction.setText(verified && state.visualSourceReady
                 ? R.string.change_source : R.string.open_source_settings);
     }
@@ -865,6 +857,7 @@ public final class MainActivity extends Activity
         }
         summary.setTextColor(getColor(color));
         summary.setText(getString(R.string.output_state_summary, getString(title), detail));
+        control.setShowText(verified);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) control.setStateDescription(getString(title));
     }
 
@@ -874,19 +867,7 @@ public final class MainActivity extends Activity
         return "image".equals(state.visualKind) ? "本地图片" : "本地视频";
     }
 
-    private void renderDeviceAuthorization() {
-        RuntimeState state = lastState;
-        int root = state == null ? R.string.overview_unknown
-                : !state.root ? R.string.overview_root_required
-                : !state.controllerVerified || !state.installed ? R.string.overview_verify_payload
-                : R.string.studio_auth_ready;
-        workbenchDevice.setText(getString(R.string.studio_auth_summary,
-                getString(xposedService == null ? R.string.studio_framework_unknown
-                        : R.string.studio_framework_connected), getString(root)));
-    }
-
     private void renderFramework() {
-        renderDeviceAuthorization();
         XposedService service = xposedService;
         canRequestSystemScope = false;
         if (service == null) {
