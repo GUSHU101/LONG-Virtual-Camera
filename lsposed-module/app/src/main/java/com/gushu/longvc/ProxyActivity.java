@@ -424,24 +424,12 @@ public final class ProxyActivity extends Activity {
         host.setHint(R.string.proxy_host_hint);
         port = setupInput(portColumn, label(portColumn, R.string.proxy_port), new EditText(this), R.id.proxy_port_field,
                 InputType.TYPE_CLASS_NUMBER);
-        port.setHint(R.string.proxy_port_hint);
         userLabel = label(R.string.proxy_username);
         user = input(userLabel, R.id.proxy_user_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         passwordLabel = label(R.string.proxy_password);
         password = input(passwordLabel, R.id.proxy_password_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         sniLabel = label(R.string.proxy_sni);
         sni = input(sniLabel, R.id.proxy_sni_field, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        TextView dnsLabel = label(R.string.proxy_gateway_dns);
-        dnsResolver = new Spinner(this);
-        dnsResolver.setId(R.id.proxy_gateway_dns_field);
-        dnsResolver.setSaveEnabled(false);
-        dnsResolver.setMinimumHeight(dp(48));
-        dnsLabel.setLabelFor(dnsResolver.getId());
-        ArrayAdapter<CharSequence> resolvers = ArrayAdapter.createFromResource(this, R.array.proxy_dns_modes,
-                android.R.layout.simple_spinner_item);
-        resolvers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        dnsResolver.setAdapter(resolvers);
-        fields.addView(dnsResolver);
         for (EditText input : new EditText[]{host, port, user, password, sni}) input.setSaveEnabled(false);
         for (EditText sensitive : new EditText[]{host, user, password}) {
             sensitive.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -477,6 +465,17 @@ public final class ProxyActivity extends Activity {
         panel.addView(diagnostics);
         startupBlockerDetails = result(diagnostics);
         startupBlockerDetails.setId(R.id.proxy_startup_blocker_detail);
+        TextView dnsLabel = label(diagnostics, R.string.proxy_gateway_dns);
+        dnsResolver = new Spinner(this);
+        dnsResolver.setId(R.id.proxy_gateway_dns_field);
+        dnsResolver.setSaveEnabled(false);
+        dnsResolver.setMinimumHeight(dp(48));
+        dnsLabel.setLabelFor(dnsResolver.getId());
+        ArrayAdapter<CharSequence> resolvers = ArrayAdapter.createFromResource(this, R.array.proxy_dns_modes,
+                android.R.layout.simple_spinner_item);
+        resolvers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        dnsResolver.setAdapter(resolvers);
+        diagnostics.addView(dnsResolver);
         url = setupInput(diagnostics, label(diagnostics, R.string.proxy_url), new EditText(this), R.id.proxy_url_field,
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         url.setSaveEnabled(false);
@@ -598,6 +597,7 @@ public final class ProxyActivity extends Activity {
             profileEdited = selection == null && !value(host).isBlank();
             unreadableNodes = false;
             if (selection != null) showEditor(false);
+            if (selection != null) clearConnectionValidation();
             setButtons(!busy);
         });
     }
@@ -631,6 +631,7 @@ public final class ProxyActivity extends Activity {
         restoringProfile = loading;
         if (!loading) {
             upstreamRevision++;
+            clearConnectionValidation();
             if (!proxyRunning) invalidateExitLocation(locationIdle());
             speedResult.setVisibility(View.GONE);
             diagnosticResult.setVisibility(View.GONE);
@@ -902,8 +903,10 @@ public final class ProxyActivity extends Activity {
                     }
                     showResult(routeStatus, observation, 0);
                     showStartupBlocker(observation, blockerMessage);
-                    if (activeResult != timezoneStatus) showTimezone(observation.timezone());
-                    if (activeResult != localeStatus) showLocale(observation.locale());
+                    if (observation.regionStatusKnown()) {
+                        if (activeResult != timezoneStatus) showTimezone(observation.timezone());
+                        if (activeResult != localeStatus) showLocale(observation.locale());
+                    }
                     setButtons(!busy);
                     if (connectedSession != null && !connectedSession.equals(oldSession)) {
                         if (oldSession != null) invalidateExitLocation(locationIdle());
@@ -1091,6 +1094,7 @@ public final class ProxyActivity extends Activity {
 
     private void upstreamChanged() {
         if (restoringProfile) return;
+        clearConnectionValidation();
         profileEdited = selectedNode == null ? !value(host).isBlank() || !value(port).isBlank()
                 : !matchesForm(selectedNode);
         showNodeSelection();
@@ -1101,6 +1105,12 @@ public final class ProxyActivity extends Activity {
             else speedResult.setVisibility(View.GONE);
         }
         diagnosticResult.setVisibility(View.GONE);
+    }
+
+    private void clearConnectionValidation() {
+        if (getText(R.string.proxy_invalid).toString().contentEquals(controlResult.getText())) {
+            controlResult.setVisibility(View.GONE);
+        }
     }
 
     private boolean matchesForm(ProxyProfileStore.Saved node) {

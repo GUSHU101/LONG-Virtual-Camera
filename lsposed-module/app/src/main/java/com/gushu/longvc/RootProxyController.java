@@ -45,10 +45,10 @@ final class RootProxyController {
 
     record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location,
                        StartupBlocker startupBlocker, String blockerDetail, TimezoneStatus timezone,
-                       TimezoneStatus locale, String session, ProxyProfileStore.Saved activeNode) {
+                       TimezoneStatus locale, boolean regionStatusKnown, String session, ProxyProfileStore.Saved activeNode) {
         Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
             this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN, "",
-                    TimezoneStatus.OFF, TimezoneStatus.OFF, null, null);
+                    TimezoneStatus.OFF, TimezoneStatus.OFF, false, null, null);
         }
         Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null, null); }
     }
@@ -220,9 +220,14 @@ final class RootProxyController {
     Observation status() throws Exception {
         RootShell.Result result = inspectResult("status blockers", null);
         if (result.hasLine("proxy_timezone_recovery_needed=1")) {
-            stageRegionLocale();
-            inspect("timezone recover", null);
-            result = inspectResult("status blockers", null);
+            try {
+                if (result.hasLine("proxy_locale_state=restore_failed")) stageRegionLocale();
+                inspect("timezone recover", null);
+                RootShell.Result refreshed = inspectResult("status blockers", null);
+                if (refreshed.ok()) result = refreshed;
+            } catch (IOException | NoSuchAlgorithmException unavailable) {
+                // Keep the known route and the individual restore-failure status visible.
+            }
         }
         long healthSeconds = 0;
         for (String line : result.output.split("\\R")) {
@@ -249,7 +254,7 @@ final class RootProxyController {
         }
         return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker,
                 blockerDetail(result, blocker), TimezoneStatus.read(result, "proxy_timezone"),
-                TimezoneStatus.read(result, "proxy_locale"), session, active);
+                TimezoneStatus.read(result, "proxy_locale"), result.ok() && !"unknown".equals(code), session, active);
     }
 
     String setTimezoneFollow(boolean enabled) throws Exception {
