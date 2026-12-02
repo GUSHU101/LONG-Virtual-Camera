@@ -18,6 +18,8 @@ HEALTH=health.state
 START_FAILURE=start.failure
 ROUTER_DNS=router-dns.ip
 ROUTER_DNS_NETWORK=router-dns.network
+ROUTER_DNS_PENDING=router-dns.pending
+ROUTER_DNS_REBIND=router-dns.rebind
 start_phase=''
 DEFAULT_CHECK_URL=https://www.google.com/generate_204
 BACKUP_CHECK_URL=https://1.1.1.1/cdn-cgi/trace
@@ -329,9 +331,13 @@ router_dns_rule() (
 )
 
 router_dns_rules() (
-    IFS= read -r targets < "$ROUTER_DNS" && valid_router_dns "$targets" || return 1
+    journal=${2:-$ROUTER_DNS}
+    IFS= read -r targets < "$journal" || return 1
+    [ "$targets" != none ] || return 0
+    valid_router_dns "$targets" || return 1
     timeout -k 0.2 3 iptables -w 2 -t nat -S OUTPUT >/dev/null 2>&1 || return 1
     for address in $(printf '%s' "$targets" | tr , ' '); do
+        case ",${3:-}," in *",$address,"*) continue ;; esac
         for transport in udp tcp; do
             existence=0
             router_dns_rule -C -p "$transport" -d "$address" || existence=$?
@@ -355,8 +361,30 @@ router_dns_rules() (
 )
 
 restore_router_dns() {
+    if [ -f "$ROUTER_DNS_PENDING" ]; then router_dns_rules remove "$ROUTER_DNS_PENDING" || return 1; fi
     if [ -f "$ROUTER_DNS" ]; then router_dns_rules remove || return 1; fi
-    rm -f -- "$ROUTER_DNS" "$ROUTER_DNS_NETWORK"
+    rm -f -- "$ROUTER_DNS" "$ROUTER_DNS_NETWORK" "$ROUTER_DNS_PENDING" "$ROUTER_DNS_REBIND"
+}
+
+recover_router_dns_rebind() {
+    [ -f "$ROUTER_DNS_PENDING" ] || return 0
+    IFS= read -r current_targets < "$ROUTER_DNS" || return 1
+    router_dns_rules remove "$ROUTER_DNS_PENDING" "$current_targets" &&
+        rm -f -- "$ROUTER_DNS_PENDING"
+}
+
+rebind_router_dns() {
+    new_targets=$1
+    new_network=$2
+    recover_router_dns_rebind || return 1
+    printf '%s\n' "$new_targets" > "$ROUTER_DNS_PENDING.tmp" &&
+        mv -f -- "$ROUTER_DNS_PENDING.tmp" "$ROUTER_DNS_PENDING" || return 1
+    # A cancelled or failed handover leaves both sets recorded for cleanup.
+    router_dns_rules add "$ROUTER_DNS_PENDING" && ! cancelled &&
+        router_dns_rules remove "$ROUTER_DNS" "$new_targets" && ! cancelled || return 1
+    mv -f -- "$ROUTER_DNS_PENDING" "$ROUTER_DNS" &&
+        printf '%s\n' "$new_network" > "$ROUTER_DNS_NETWORK.tmp" &&
+        mv -f -- "$ROUTER_DNS_NETWORK.tmp" "$ROUTER_DNS_NETWORK"
 }
 
 router_dns_reply() {
@@ -379,7 +407,7 @@ start_router_dns() {
     # Record the target before installing either rule so recovery can handle a partial install.
     printf '%s\n' "$router_dns_address" > "$ROUTER_DNS.tmp" &&
         mv -f -- "$ROUTER_DNS.tmp" "$ROUTER_DNS" || return 1
-    router_dns_rules add
+    router_dns_rules add && printf '%s\n' "$token" > "$ROUTER_DNS_REBIND"
 }
 
 restore_routes() {
@@ -783,7 +811,9 @@ if [ "$action" = watch ]; then
                 elif [ "$network_check" -eq 2 ]; then
                     record_health health_conflict_unknown
                 else
-                    if [ -f "$ROUTER_DNS" ]; then router_dns_rules add || true; fi
+                    if [ -f "$ROUTER_DNS" ]; then
+                        { recover_router_dns_rebind && router_dns_rules add; } || true
+                    fi
                     if [ "$health_tick" -eq 0 ] && [ -s "$HEALTH_URL" ]; then
                         url=$(cat "$HEALTH_URL" 2>/dev/null || true)
                         exec 9>&-
@@ -815,7 +845,11 @@ case "$action" in
     status)
         timezone_status
         if [ -f "$ROUTER_DNS" ] && current_session && [ "$(cat "$READY" 2>/dev/null)" = "$session" ]; then
-            if router_dns_rules check; then echo proxy_router_dns=forwarded; else echo proxy_router_dns=unverified; fi
+            if [ "$(cat "$ROUTER_DNS_REBIND" 2>/dev/null)" = "$session" ]; then echo proxy_router_dns_rebind=ready; fi
+            if [ -f "$ROUTER_DNS_PENDING" ] || ! router_dns_rules check; then echo proxy_router_dns=unverified
+            elif [ "$(cat "$ROUTER_DNS" 2>/dev/null)" = none ]; then echo proxy_router_dns=standby
+            else echo proxy_router_dns=forwarded
+            fi
             if IFS= read -r router_targets < "$ROUTER_DNS" && valid_router_dns "$router_targets"; then
                 printf 'proxy_router_dns_targets=%s\n' "$router_targets"
             fi
@@ -847,7 +881,7 @@ case "$action" in
             read_network_snapshot || fail route_unavailable
             recovery=$(cat last_recovery 2>/dev/null || true)
             case "$recovery" in recovery_retrying|recovery_unverified|crash_recovered) echo "proxy=$recovery"; exit 0 ;; esac
-            if has_routes || current_session || [ -f "$ROUTER_DNS" ]; then
+            if has_routes || current_session || [ -f "$ROUTER_DNS" ] || [ -f "$ROUTER_DNS_PENDING" ]; then
                 echo proxy=residue
             else
                 if [ "${2:-}" = blockers ]; then
@@ -1017,6 +1051,26 @@ case "$action" in
         current_session && [ "$session" = "${3:-}" ] && running || fail switch_unavailable
         stop_core || fail recovery_unverified
         echo proxy=stopped
+        ;;
+    router-dns-rebind)
+        operation_fence=${2:-}
+        cancelled && fail cancelled
+        current_session && [ "$session" = "${3:-}" ] && running && route_ready &&
+            [ "$(cat start.epoch 2>/dev/null)" = "$operation_fence" ] &&
+            [ "$(cat "$ROUTER_DNS_REBIND" 2>/dev/null)" = "$session" ] &&
+            [ -s "$ROUTER_DNS" ] || fail router_dns_unavailable
+        case "${5:-}" in ''|*[!0-9]*) fail invalid_configuration ;; esac
+        [ "${#5}" -le 20 ] || fail invalid_configuration
+        recorded_network=$(cat "$ROUTER_DNS_NETWORK" 2>/dev/null || echo legacy)
+        [ "$recorded_network" = "${6:-}" ] || fail router_dns_unavailable
+        if [ "${4:-}" != none ]; then valid_router_dns "${4:-}" || fail invalid_configuration; fi
+        competing_proxy || fail router_dns_unavailable
+        rebind_router_dns "$4" "$5" || {
+            cancelled && fail cancelled
+            recover_router_dns_rebind && router_dns_rules add || true
+            fail router_dns_rebind_failed
+        }
+        echo proxy=router_dns_updated
         ;;
     timezone)
         case "${2:-}" in

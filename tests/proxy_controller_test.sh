@@ -125,7 +125,7 @@ case "$action" in
     *) exit 2 ;;
 esac
 [ "$1" = -p ] && [ "$3" = -d ] || exit 2
-case "$4" in 192.168.1.1|192.168.1.2) ;; *) exit 2 ;; esac
+case "$4" in 192.168.1.1|192.168.1.2|192.168.1.3) ;; *) exit 2 ;; esac
 rule="$FIXTURE/router-rule.$4.$2"
 case "$action" in
     -I) [ "${FAIL_ROUTER_TCP:-}:$2" != 1:tcp ] || exit 2; : > "$rule" ;;
@@ -142,6 +142,7 @@ control() { bash "$root/control.sh" "$@"; }
     source <(sed '/^action=/,$d' "$root/control.sh")
     router_dns_address=192.168.1.1,192.168.1.2
     router_dns_network=432902426637
+    token=test-session
     operation_fence=$(fence)
     ! valid_router_dns 192.168.999.1
     ! valid_router_dns 1.1.1.1
@@ -160,8 +161,21 @@ control() { bash "$root/control.sh" "$@"; }
     if router_dns_rules check; then exit 1; fi
     router_dns_rules add
     router_dns_rules check
+    if FAIL_ROUTER_TCP=1 rebind_router_dns 192.168.1.2,192.168.1.3 510000000000; then exit 1; fi
+    [[ -f router-rule.192.168.1.3.udp && -f "$ROUTER_DNS_PENDING" ]]
+    recover_router_dns_rebind
+    router_dns_rules check
+    [[ ! -e router-rule.192.168.1.3.udp && ! -e "$ROUTER_DNS_PENDING" ]]
+    rebind_router_dns 192.168.1.2,192.168.1.3 510000000000
+    [[ $(cat "$ROUTER_DNS_NETWORK") == 510000000000 ]]
+    [[ ! -e router-rule.192.168.1.1.udp && ! -e router-rule.192.168.1.1.tcp ]]
+    [[ -f router-rule.192.168.1.2.tcp && -f router-rule.192.168.1.3.tcp ]]
+    rebind_router_dns none 520000000000
+    [[ $(cat "$ROUTER_DNS") == none && $(cat "$ROUTER_DNS_NETWORK") == 520000000000 ]]
+    ! compgen -G 'router-rule.*' >/dev/null
+    rebind_router_dns 192.168.1.1 530000000000
     restore_router_dns
-    [[ ! -e "$ROUTER_DNS" && ! -e "$ROUTER_DNS_NETWORK" ]]
+    [[ ! -e "$ROUTER_DNS" && ! -e "$ROUTER_DNS_NETWORK" && ! -e "$ROUTER_DNS_PENDING" ]]
     ! compgen -G 'router-rule.*' >/dev/null
 )
 

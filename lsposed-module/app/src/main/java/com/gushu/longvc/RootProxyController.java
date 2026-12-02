@@ -5,6 +5,7 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.os.Build;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -97,6 +98,8 @@ final class RootProxyController {
     private static volatile boolean stopping;
     private final Context context;
     private final RootShell shell = new RootShell();
+    private Network lastDnsRebindNetwork;
+    private long lastDnsRebindAt;
     private record PreparedStart(ProxyDns resolver, String checkedUrl, String code) {}
     private record RouterDns(Network network, List<String> addresses) {}
 
@@ -234,8 +237,9 @@ final class RootProxyController {
         LinkProperties links = network == null ? null : manager.getLinkProperties(network);
         if (links == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
                 && links.getPrivateDnsServerName() != null)) return null;
-        List<String> alreadyForwarded = previous == null || !sameRouterNetwork(previous, network)
-                ? List.of() : routerDnsTargets(previous);
+        // A target with a live rule cannot be queried directly until that rule
+        // is removed. Retain overlaps only if the new network advertises them.
+        List<String> alreadyForwarded = previous == null ? List.of() : routerDnsTargets(previous);
         List<String> matching = new ArrayList<>(3);
         int checked = 0;
         for (InetAddress server : links.getDnsServers()) {
@@ -267,13 +271,19 @@ final class RootProxyController {
     }
 
     private static boolean sameRouterNetwork(RootShell.Result state, Network network) {
+        String networkId = routerDnsNetworkId(state);
+        // Sessions started before the network identifier was recorded.
+        return "legacy".equals(networkId)
+                || (network != null && networkId.equals(Long.toUnsignedString(network.getNetworkHandle())));
+    }
+
+    private static String routerDnsNetworkId(RootShell.Result state) {
         for (String line : state.output.split("\\R")) {
             if (line.matches("proxy_router_dns_network=[0-9]{1,20}")) {
-                return network != null && line.equals("proxy_router_dns_network="
-                        + Long.toUnsignedString(network.getNetworkHandle()));
+                return line.substring("proxy_router_dns_network=".length());
             }
         }
-        return true; // Sessions started before the network identifier was recorded.
+        return "legacy";
     }
 
     private static List<String> routerDnsTargets(RootShell.Result state) {
@@ -287,13 +297,56 @@ final class RootProxyController {
 
     private String routerDnsState(RootShell.Result result) {
         if (result.hasLine("proxy_router_dns=unverified")) return "unverified";
-        if (!result.hasLine("proxy_router_dns=forwarded")) return "";
+        boolean standby = result.hasLine("proxy_router_dns=standby");
+        if (!standby && !result.hasLine("proxy_router_dns=forwarded")) return "";
         List<String> targets = routerDnsTargets(result);
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
         Network active = manager == null ? null : manager.getActiveNetwork();
+        if (standby) return active != null && sameRouterNetwork(result, active) ? "standby" : "network_changed";
         if (active == null || !sameRouterNetwork(result, active)
                 || !hasDnsTargets(manager.getLinkProperties(active), targets)) return "network_changed";
         return "forwarded";
+    }
+
+    private RootShell.Result updateRouterDnsAfterNetworkChange(RootShell.Result status)
+            throws IOException, InterruptedException, NoSuchAlgorithmException {
+        if (stopping || !status.hasLine("proxy_router_dns_rebind=ready")
+                || !"network_changed".equals(routerDnsState(status))) return status;
+        String session = sessionId(status);
+        if (session == null || "route_unverified".equals(resultCode(status))) return status;
+        // A gateway pinned from a LAN DNS answer may itself need to be
+        // resolved again. Preserve that session and show the reconnect hint.
+        ProxyProfileStore.Active active;
+        try {
+            active = new ProxyProfileStore(context).active();
+        } catch (Exception unreadable) {
+            return status;
+        }
+        if (active == null || !session.equals(active.session())) return status;
+        if (active.node().profile().usesGatewayHostname()
+                && (active.resolver() == null || active.resolver().address.isEmpty())) return status;
+
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        Network network = manager == null ? null : manager.getActiveNetwork();
+        if (network == null || manager.getLinkProperties(network) == null) return status;
+        long now = SystemClock.elapsedRealtime();
+        if (network.equals(lastDnsRebindNetwork) && now - lastDnsRebindAt < 30_000) return status;
+        lastDnsRebindNetwork = network;
+        lastDnsRebindAt = now;
+
+        String fence = readFence();
+        if (fence == null) return status;
+        long generation = GENERATION.get();
+        RouterDns planned = detectRouterDns(status);
+        if (stopping || generation != GENERATION.get() || !network.equals(manager.getActiveNetwork())
+                || !routerDnsStillCurrent(planned)) return status;
+        String targets = planned == null ? "none" : String.join(",", planned.addresses());
+        String networkHandle = Long.toUnsignedString(network.getNetworkHandle());
+        String updated = inspect("router-dns-rebind " + fence + " " + session + " " + targets + " " + networkHandle
+                + " " + routerDnsNetworkId(status), null);
+        if (!"router_dns_updated".equals(updated)) return status;
+        RootShell.Result verified = inspectResult("status blockers", null);
+        return verified.ok() ? verified : status;
     }
 
     private static boolean routerReturnsFakeAddress(Network network, InetAddress server) {
@@ -496,6 +549,13 @@ final class RootProxyController {
                 if (refreshed.ok()) result = refreshed;
             } catch (IOException | NoSuchAlgorithmException unavailable) {
                 // Keep the known route and the individual restore-failure status visible.
+            }
+        }
+        if (result.ok()) {
+            try {
+                result = updateRouterDnsAfterNetworkChange(result);
+            } catch (IOException | NoSuchAlgorithmException unavailable) {
+                // Keep the route and the last confirmed DNS state visible.
             }
         }
         long healthSeconds = 0;
@@ -726,11 +786,12 @@ final class RootProxyController {
         return null;
     }
 
-    private String inspect(String action, byte[] input) throws Exception {
+    private String inspect(String action, byte[] input) throws IOException, InterruptedException, NoSuchAlgorithmException {
         return resultCode(inspectResult(action, input));
     }
 
-    private RootShell.Result inspectResult(String action, byte[] input) throws Exception {
+    private RootShell.Result inspectResult(String action, byte[] input)
+            throws IOException, InterruptedException, NoSuchAlgorithmException {
         RootShell.Result state = shell.execute("if [ ! -e " + DIR + " ] && [ ! -L " + DIR
                 + " ]; then echo proxy=stopped; else " + TRUSTED + "; fi", 12);
         if (!state.ok() || state.hasLine("proxy=stopped")) return state;
@@ -741,12 +802,14 @@ final class RootProxyController {
         return resultCode(invokeResult(sha, action, input));
     }
 
-    private RootShell.Result invokeResult(String sha, String action, byte[] input) throws Exception {
+    private RootShell.Result invokeResult(String sha, String action, byte[] input)
+            throws IOException, InterruptedException {
         String path = DIR + "/controller-" + sha + ".sh";
         String command = TRUSTED + " || exit 1; "
                 + verify(path, sha) + " || exit 1; exec sh " + path + " " + action;
         if (input == null) {
             return shell.execute(command, action.endsWith(" tun-sync") ? 44
+                    : action.startsWith("router-dns-rebind ") ? 35
                     : action.startsWith("switch-stop ") ? 44 : action.startsWith("location ") ? 26 : 20);
         }
         int seconds = 24;
