@@ -515,9 +515,13 @@ write_tun_probe_config() {
 tun_probe() {
     write_tun_probe_config system || { reason=io; return 1; }
     if fetch "$probe" tun-check "$1"; then return 0; fi
-    [ "$reason" = dns_failed ] || return 1
-    # A network with broken system DNS can still resolve the test target through
-    # the active TUN. The HTTPS resolver also dials through that interface.
+    case "$reason" in
+        dns_failed|connection_failed|probe_timeout) ;;
+        *) return 1 ;;
+    esac
+    cancelled && { reason=cancelled; return 1; }
+    # A resolver may return an unusable address without a DNS error.
+    # The HTTPS resolver and the request both stay on the verified interface.
     write_tun_probe_config https || { reason=io; return 1; }
     fetch "$probe" tun-check "$1"
 }
@@ -552,7 +556,7 @@ lookup_location() {
             if [ "$1" = tun-sync ]; then
                 watch_session=$location_session
                 if [ "$fetched" -eq 0 ]; then observed=ready; else observed=lookup_failed; fi
-                apply_region_sample "$probe.body" "$observed" || true
+                apply_region_sample "$probe.body" "$observed" || fail busy
                 cancelled && fail cancelled
                 location_tun_ready && [ "$session" = "$location_session" ] || fail location_route_changed
             fi

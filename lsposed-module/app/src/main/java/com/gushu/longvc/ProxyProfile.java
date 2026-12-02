@@ -116,6 +116,9 @@ final class ProxyProfile {
             route.put("rules", rules);
             config.put("inbounds", new JSONArray().put(new JSONObject().put("type", "tun")
                     .put("interface_name", "lvcproxy0")
+                    // The pinned Android core's default TCP stack can time out on devices
+                    // with Android's normal netd policy even after TUN routing verifies.
+                    .put("stack", "gvisor")
                     .put("address", new JSONArray().put("172.30.93.1/30").put("fd00:3976:1::1/126"))
                     .put("route_address", new JSONArray().put("0.0.0.0/0").put("::/0"))
                     .put("route_exclude_address", new JSONArray()
