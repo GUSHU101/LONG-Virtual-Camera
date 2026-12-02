@@ -95,11 +95,6 @@
                 android:id="@+id/settings_proxy"
                 style="@style/SettingsLink"
                 android:text="@string/proxy_title" />
-            <View style="@style/Separator" />
-            <Button
-                android:id="@+id/settings_device_catalog"
-                style="@style/SettingsLink"
-                android:text="@string/device_catalog_title" />
         </LinearLayout>
         <LinearLayout
             style="@style/Card">
