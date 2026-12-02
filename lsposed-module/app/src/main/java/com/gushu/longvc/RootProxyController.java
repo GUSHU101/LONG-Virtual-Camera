@@ -22,6 +22,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -96,7 +98,7 @@ final class RootProxyController {
     private final Context context;
     private final RootShell shell = new RootShell();
     private record PreparedStart(ProxyDns resolver, String checkedUrl, String code) {}
-    private record RouterDns(Network network, String address) {}
+    private record RouterDns(Network network, List<String> addresses) {}
 
     RootProxyController(Context context) {
         this.context = context.getApplicationContext();
@@ -135,7 +137,7 @@ final class RootProxyController {
         synchronized (LIFECYCLE) {
             if (stopping || generation != GENERATION.get()) return "cancelled";
             String result = startNode(new ProxyProfileStore.Saved(profile, url, monitor), generation, null, null, null,
-                    detectRouterDns(false));
+                    detectRouterDns(null));
             if (("timeout".equals(result) || "unknown".equals(result)) && generation == GENERATION.get()) {
                 return switch (stop()) {
                     case "stopped" -> "start_recovered";
@@ -164,8 +166,7 @@ final class RootProxyController {
             if (previous == null || !session.equals(previous.session())) return "switch_unavailable";
             String fence = readFence();
             if (fence == null) return "switch_unavailable";
-            RouterDns routerDns = detectRouterDns(current.hasLine("proxy_router_dns=forwarded")
-                    || current.hasLine("proxy_router_dns=unverified"));
+            RouterDns routerDns = detectRouterDns(current);
             PreparedStart prepared = null;
             if (!candidate.url().isEmpty()) {
                 prepared = prepareSwitch(candidate, fence, generation, request);
@@ -179,7 +180,9 @@ final class RootProxyController {
                     };
                 }
             }
-            if (stopping || generation != GENERATION.get() || !request.beginHandover()) return "cancelled";
+            if (stopping || generation != GENERATION.get() || request.isCancelled()) return "cancelled";
+            if (!routerDnsStillCurrent(routerDns)) return "router_dns_network_changed";
+            if (!request.beginHandover()) return "cancelled";
             String stopped = inspect("switch-stop " + fence + " " + session, null);
             if (!"stopped".equals(stopped)) return stopped;
 
@@ -197,7 +200,8 @@ final class RootProxyController {
                 RootShell.Result observed = inspectResult("status session", null);
                 if (!"stopped".equals(resultCode(observed))) return "recovery_unverified";
             }
-            String restored = startNode(previous.node(), generation, fence, null, previous.resolver(), routerDns);
+            RouterDns restoreDns = routerDnsStillCurrent(routerDns) ? routerDns : detectRouterDns(null);
+            String restored = startNode(previous.node(), generation, fence, null, previous.resolver(), restoreDns);
             if ("cancelled".equals(restored)) return restored;
             return started(restored) ? "switch_restored" : "switch_restore_failed";
         }
@@ -223,45 +227,111 @@ final class RootProxyController {
         return new PreparedStart(null, "", code);
     }
 
-    private RouterDns detectRouterDns(boolean alreadyForwarded) throws InterruptedException {
+    private RouterDns detectRouterDns(RootShell.Result previous) {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
         if (manager == null) return null;
         Network network = manager.getActiveNetwork();
         LinkProperties links = network == null ? null : manager.getLinkProperties(network);
         if (links == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
                 && links.getPrivateDnsServerName() != null)) return null;
+        List<String> alreadyForwarded = previous == null || !sameRouterNetwork(previous, network)
+                ? List.of() : routerDnsTargets(previous);
+        List<String> matching = new ArrayList<>(3);
         int checked = 0;
         for (InetAddress server : links.getDnsServers()) {
             if (server instanceof Inet4Address && server.isSiteLocalAddress()) {
-                if (alreadyForwarded || routerReturnsFakeAddress(network, server)) {
-                    return new RouterDns(network, server.getHostAddress());
+                String address = server.getHostAddress();
+                if (!matching.contains(address) && (alreadyForwarded.contains(address)
+                        || routerReturnsFakeAddress(network, server))) {
+                    matching.add(address);
                 }
                 if (++checked == 3) break;
             }
         }
-        return null;
+        return matching.isEmpty() ? null : new RouterDns(network, List.copyOf(matching));
+    }
+
+    private boolean routerDnsStillCurrent(RouterDns planned) {
+        if (planned == null) return true;
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        Network active = manager == null ? null : manager.getActiveNetwork();
+        return planned.network().equals(active) && hasDnsTargets(manager.getLinkProperties(active), planned.addresses());
+    }
+
+    private static boolean hasDnsTargets(LinkProperties links, List<String> targets) {
+        if (links == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                && links.getPrivateDnsServerName() != null)) return false;
+        List<InetAddress> current = links.getDnsServers();
+        return targets.stream().allMatch(target -> current.stream()
+                .anyMatch(address -> target.equals(address.getHostAddress())));
+    }
+
+    private static boolean sameRouterNetwork(RootShell.Result state, Network network) {
+        for (String line : state.output.split("\\R")) {
+            if (line.matches("proxy_router_dns_network=[0-9]{1,20}")) {
+                return network != null && line.equals("proxy_router_dns_network="
+                        + Long.toUnsignedString(network.getNetworkHandle()));
+            }
+        }
+        return true; // Sessions started before the network identifier was recorded.
+    }
+
+    private static List<String> routerDnsTargets(RootShell.Result state) {
+        for (String line : state.output.split("\\R")) {
+            if (line.matches("proxy_router_dns_targets=[0-9.]{7,15}(,[0-9.]{7,15}){0,2}")) {
+                return List.of(line.substring("proxy_router_dns_targets=".length()).split(","));
+            }
+        }
+        return List.of();
+    }
+
+    private String routerDnsState(RootShell.Result result) {
+        if (result.hasLine("proxy_router_dns=unverified")) return "unverified";
+        if (!result.hasLine("proxy_router_dns=forwarded")) return "";
+        List<String> targets = routerDnsTargets(result);
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        Network active = manager == null ? null : manager.getActiveNetwork();
+        if (active == null || !sameRouterNetwork(result, active)
+                || !hasDnsTargets(manager.getLinkProperties(active), targets)) return "network_changed";
+        return "forwarded";
     }
 
     private static boolean routerReturnsFakeAddress(Network network, InetAddress server) {
         // Ask the selected resolver directly, since Android can cache the last
         // real answer after a successful proxy session has already stopped.
-        byte[] request = {0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
-                7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1};
-        int transaction = ThreadLocalRandom.current().nextInt(65536);
-        request[0] = (byte) (transaction >> 8);
-        request[1] = (byte) transaction;
         try (DatagramSocket socket = new DatagramSocket()) {
             network.bindSocket(socket);
             socket.connect(new InetSocketAddress(server, 53));
-            socket.setSoTimeout(1500);
-            socket.send(new DatagramPacket(request, request.length));
-            byte[] response = new byte[1232];
-            DatagramPacket packet = new DatagramPacket(response, response.length);
-            socket.receive(packet);
-            return fakeDnsAnswer(request, response, packet.getLength());
+            socket.setSoTimeout(1200);
+            for (String name : List.of("example.com", "www.google.com")) {
+                byte[] request = dnsQuery(name);
+                socket.send(new DatagramPacket(request, request.length));
+                byte[] response = new byte[1232];
+                DatagramPacket packet = new DatagramPacket(response, response.length);
+                socket.receive(packet);
+                if (fakeDnsAnswer(request, response, packet.getLength())) return true;
+            }
         } catch (IOException unavailable) {
             return false;
         }
+        return false;
+    }
+
+    private static byte[] dnsQuery(String name) {
+        byte[] request = new byte[12 + name.length() + 2 + 4];
+        int transaction = ThreadLocalRandom.current().nextInt(65536);
+        request[0] = (byte) (transaction >> 8);
+        request[1] = (byte) transaction;
+        request[2] = 1;
+        request[5] = 1;
+        int next = 12;
+        for (String label : name.split("\\.")) {
+            request[next++] = (byte) label.length();
+            for (int i = 0; i < label.length(); i++) request[next++] = (byte) label.charAt(i);
+        }
+        request[request.length - 3] = 1;
+        request[request.length - 1] = 1;
+        return request;
     }
 
     private static boolean fakeDnsAnswer(byte[] query, byte[] response, int length) {
@@ -340,10 +410,12 @@ final class RootProxyController {
         byte[] config = (url + "\n" + upstream + "\n" + profile.config(true, resolver, routerDns != null,
                 gatewayAddresses)).getBytes(StandardCharsets.UTF_8);
         if (stopping || generation != GENERATION.get()) return "cancelled";
+        if (!routerDnsStillCurrent(routerDns)) return "router_dns_network_changed";
         String expectedSession = UUID.randomUUID().toString();
         RootShell.Result response = invokeResult(controller, "start " + fence + (node.monitor() ? " monitor" : " manual")
                 + (prepared == null ? " normal " : " prechecked ") + expectedSession
-                + (routerDns == null ? "" : " " + routerDns.address()), config);
+                + (routerDns == null ? "" : " " + String.join(",", routerDns.addresses())
+                        + " " + Long.toUnsignedString(routerDns.network().getNetworkHandle())), config);
         String code = resultCode(response);
         if (stopping || generation != GENERATION.get()) return "cancelled";
         String session = sessionId(response);
@@ -452,9 +524,7 @@ final class RootProxyController {
         return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker,
                 blockerDetail(result, blocker), TimezoneStatus.read(result, "proxy_timezone"),
                 TimezoneStatus.read(result, "proxy_locale"), result.ok() && !"unknown".equals(code),
-                session, active, StartFailure.read(result),
-                result.hasLine("proxy_router_dns=forwarded") ? "forwarded"
-                        : result.hasLine("proxy_router_dns=unverified") ? "unverified" : "");
+                session, active, StartFailure.read(result), routerDnsState(result));
     }
 
     String setTimezoneFollow(boolean enabled) throws Exception {

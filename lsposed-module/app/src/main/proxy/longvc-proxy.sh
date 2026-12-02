@@ -17,6 +17,7 @@ HEALTH_URL=health.url
 HEALTH=health.state
 START_FAILURE=start.failure
 ROUTER_DNS=router-dns.ip
+ROUTER_DNS_NETWORK=router-dns.network
 start_phase=''
 DEFAULT_CHECK_URL=https://www.google.com/generate_204
 BACKUP_CHECK_URL=https://1.1.1.1/cdn-cgi/trace
@@ -297,10 +298,18 @@ EOF
 }
 
 valid_router_dns() {
-    printf '%s\n' "$1" | awk -F. '
-        NF!=4 {exit 1}
-        { for (i=1;i<=4;i++) if ($i !~ /^[0-9]+$/ || length($i)>3 || $i+0>255) exit 1
-          if ($1==10 || ($1==172 && $2>=16 && $2<=31) || ($1==192 && $2==168)) valid=1 }
+    printf '%s\n' "$1" | awk -F, '
+        NR!=1 || NF<1 || NF>3 {exit 1}
+        { for (i=1;i<=NF;i++) {
+              if (seen[$i]++ || split($i, ip, "[.]")!=4) exit 1
+              for (j=1;j<=4;j++) {
+                  if (ip[j] !~ /^[0-9]+$/ || length(ip[j])>3 || ip[j]+0>255 ||
+                      (length(ip[j])>1 && substr(ip[j],1,1)=="0")) exit 1
+              }
+              if (!(ip[1]==10 || (ip[1]==172 && ip[2]>=16 && ip[2]<=31) ||
+                    (ip[1]==192 && ip[2]==168))) exit 1
+          }
+          valid=1 }
         END { if (!valid) exit 1 }
     '
 }
@@ -319,24 +328,35 @@ router_dns_rule() (
         -j DNAT --to-destination 127.0.0.1:15353 >/dev/null 2>&1
 )
 
-router_dns_ready() {
-    IFS= read -r dns_live_address < "$ROUTER_DNS" && valid_router_dns "$dns_live_address" &&
-        router_dns_rule -C -p udp -d "$dns_live_address" &&
-        router_dns_rule -C -p tcp -d "$dns_live_address"
-}
+router_dns_rules() (
+    IFS= read -r targets < "$ROUTER_DNS" && valid_router_dns "$targets" || return 1
+    timeout -k 0.2 3 iptables -w 2 -t nat -S OUTPUT >/dev/null 2>&1 || return 1
+    for address in $(printf '%s' "$targets" | tr , ' '); do
+        for transport in udp tcp; do
+            existence=0
+            router_dns_rule -C -p "$transport" -d "$address" || existence=$?
+            [ "$existence" -le 1 ] || return 1
+            case "$1:$existence" in
+                check:1) return 1 ;;
+                add:1)
+                    cancelled && return 1
+                    router_dns_rule -I -p "$transport" -d "$address" &&
+                    router_dns_rule -C -p "$transport" -d "$address" || return 1
+                    ;;
+                remove:0)
+                    router_dns_rule -D -p "$transport" -d "$address" || return 1
+                    existence=0
+                    router_dns_rule -C -p "$transport" -d "$address" || existence=$?
+                    [ "$existence" = 1 ] || return 1
+                    ;;
+            esac
+        done
+    done
+)
 
 restore_router_dns() {
-    [ -f "$ROUTER_DNS" ] || return 0
-    IFS= read -r dns_restore_address < "$ROUTER_DNS" && valid_router_dns "$dns_restore_address" || return 1
-    timeout -k 0.2 3 iptables -w 2 -t nat -S OUTPUT >/dev/null 2>&1 || return 1
-    for dns_restore_transport in udp tcp; do
-        if router_dns_rule -C -p "$dns_restore_transport" -d "$dns_restore_address"; then
-            router_dns_rule -D -p "$dns_restore_transport" -d "$dns_restore_address" || return 1
-            if router_dns_rule -C -p "$dns_restore_transport" -d "$dns_restore_address"; then return 1; fi
-        elif [ "$?" -ne 1 ]; then return 1
-        fi
-    done
-    rm -f -- "$ROUTER_DNS"
+    if [ -f "$ROUTER_DNS" ]; then router_dns_rules remove || return 1; fi
+    rm -f -- "$ROUTER_DNS" "$ROUTER_DNS_NETWORK"
 }
 
 router_dns_reply() {
@@ -351,15 +371,15 @@ router_dns_reply() {
 }
 
 start_router_dns() {
-    timeout -k 0.2 3 iptables -w 2 -t nat -S OUTPUT >/dev/null 2>&1 || return 1
+    router_dns_network=${router_dns_network:-}
+    if [ -n "$router_dns_network" ]; then
+        printf '%s\n' "$router_dns_network" > "$ROUTER_DNS_NETWORK.tmp" &&
+            mv -f -- "$ROUTER_DNS_NETWORK.tmp" "$ROUTER_DNS_NETWORK" || return 1
+    fi
     # Record the target before installing either rule so recovery can handle a partial install.
     printf '%s\n' "$router_dns_address" > "$ROUTER_DNS.tmp" &&
         mv -f -- "$ROUTER_DNS.tmp" "$ROUTER_DNS" || return 1
-    for dns_transport in udp tcp; do
-        cancelled && return 1
-        router_dns_rule -I -p "$dns_transport" -d "$router_dns_address" &&
-            router_dns_rule -C -p "$dns_transport" -d "$router_dns_address" || return 1
-    done
+    router_dns_rules add
 }
 
 restore_routes() {
@@ -762,12 +782,15 @@ if [ "$action" = watch ]; then
                     record_health health_conflict
                 elif [ "$network_check" -eq 2 ]; then
                     record_health health_conflict_unknown
-                elif [ "$health_tick" -eq 0 ] && [ -s "$HEALTH_URL" ]; then
-                    url=$(cat "$HEALTH_URL" 2>/dev/null || true)
-                    exec 9>&-
-                    check_health_link "$url" "$2"
-                elif [ -f "$HEALTH" ] && grep -Eq '^(route_unverified|health_conflict(_unknown)?) ' "$HEALTH"; then
-                    rm -f -- "$HEALTH"
+                else
+                    if [ -f "$ROUTER_DNS" ]; then router_dns_rules add || true; fi
+                    if [ "$health_tick" -eq 0 ] && [ -s "$HEALTH_URL" ]; then
+                        url=$(cat "$HEALTH_URL" 2>/dev/null || true)
+                        exec 9>&-
+                        check_health_link "$url" "$2"
+                    elif [ -f "$HEALTH" ] && grep -Eq '^(route_unverified|health_conflict(_unknown)?) ' "$HEALTH"; then
+                        rm -f -- "$HEALTH"
+                    fi
                 fi
                 health_tick=$(((health_tick + 1) % 4))
             fi
@@ -792,7 +815,13 @@ case "$action" in
     status)
         timezone_status
         if [ -f "$ROUTER_DNS" ] && current_session && [ "$(cat "$READY" 2>/dev/null)" = "$session" ]; then
-            if router_dns_ready; then echo proxy_router_dns=forwarded; else echo proxy_router_dns=unverified; fi
+            if router_dns_rules check; then echo proxy_router_dns=forwarded; else echo proxy_router_dns=unverified; fi
+            if IFS= read -r router_targets < "$ROUTER_DNS" && valid_router_dns "$router_targets"; then
+                printf 'proxy_router_dns_targets=%s\n' "$router_targets"
+            fi
+            if [ -f "$ROUTER_DNS_NETWORK" ] && IFS= read -r router_network < "$ROUTER_DNS_NETWORK"; then
+                printf 'proxy_router_dns_network=%s\n' "$router_network"
+            fi
         fi
         if [ "${2:-}" = blockers ] && [ -f "$START_FAILURE" ] &&
             IFS=' ' read -r failure_phase failure_code failure_time failure_extra < "$START_FAILURE" &&
@@ -838,6 +867,11 @@ case "$action" in
         restore_router_dns || fail recovery_unverified
         router_dns_address=${6:-}
         if [ -n "$router_dns_address" ]; then valid_router_dns "$router_dns_address" || fail invalid_configuration; fi
+        router_dns_network=${7:-}
+        if [ -n "$router_dns_network" ]; then
+            case "$router_dns_network" in *[!0-9]*) fail invalid_configuration ;; esac
+            [ "${#router_dns_network}" -le 20 ] || fail invalid_configuration
+        fi
         [ -c /dev/tun ] && command -v ip >/dev/null || fail unsupported
         read_network_snapshot || fail route_unavailable
         cancelled && fail cancelled

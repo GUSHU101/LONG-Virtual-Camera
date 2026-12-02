@@ -124,8 +124,9 @@ case "$action" in
     -C|-D) shift 6 ;;
     *) exit 2 ;;
 esac
-[ "$1" = -p ] && [ "$3" = -d ] && [ "$4" = 192.168.1.1 ] || exit 2
-rule="$FIXTURE/router-rule.$2"
+[ "$1" = -p ] && [ "$3" = -d ] || exit 2
+case "$4" in 192.168.1.1|192.168.1.2) ;; *) exit 2 ;; esac
+rule="$FIXTURE/router-rule.$4.$2"
 case "$action" in
     -I) [ "${FAIL_ROUTER_TCP:-}:$2" != 1:tcp ] || exit 2; : > "$rule" ;;
     -C) [ -f "$rule" ] ;;
@@ -139,19 +140,29 @@ control() { bash "$root/control.sh" "$@"; }
 
 (
     source <(sed '/^action=/,$d' "$root/control.sh")
-    router_dns_address=192.168.1.1
+    router_dns_address=192.168.1.1,192.168.1.2
+    router_dns_network=432902426637
     operation_fence=$(fence)
     ! valid_router_dns 192.168.999.1
     ! valid_router_dns 1.1.1.1
+    ! valid_router_dns 192.168.01.1
+    ! valid_router_dns 192.168.1.1,192.168.1.1
+    ! valid_router_dns 192.168.1.1,192.168.1.2,192.168.1.3,192.168.1.4
     valid_router_dns "$router_dns_address"
     if FAIL_ROUTER_TCP=1 start_router_dns; then exit 1; fi
-    [[ -f "$ROUTER_DNS" && -f router-rule.udp && ! -f router-rule.tcp ]]
+    [[ -f "$ROUTER_DNS" && -f router-rule.192.168.1.1.udp && ! -f router-rule.192.168.1.1.tcp ]]
     restore_router_dns
-    [[ ! -e "$ROUTER_DNS" && ! -e router-rule.udp ]]
+    [[ ! -e "$ROUTER_DNS" && ! -e "$ROUTER_DNS_NETWORK" && ! -e router-rule.192.168.1.1.udp ]]
     start_router_dns
-    [[ -f router-rule.udp && -f router-rule.tcp ]]
+    [[ $(cat "$ROUTER_DNS_NETWORK") == "$router_dns_network" ]]
+    router_dns_rules check
+    rm router-rule.192.168.1.2.tcp
+    if router_dns_rules check; then exit 1; fi
+    router_dns_rules add
+    router_dns_rules check
     restore_router_dns
-    [[ ! -e "$ROUTER_DNS" && ! -e router-rule.udp && ! -e router-rule.tcp ]]
+    [[ ! -e "$ROUTER_DNS" && ! -e "$ROUTER_DNS_NETWORK" ]]
+    ! compgen -G 'router-rule.*' >/dev/null
 )
 
 initial_policy_snapshot() (
