@@ -140,6 +140,17 @@ control() { bash "$root/control.sh" "$@"; }
 
 (
     source <(sed '/^action=/,$d' "$root/control.sh")
+    operation_fence=$(fence)
+    probe="$FIXTURE/probe-result"
+    reason=response
+    if probe_with_cancellation false; then exit 1; fi
+    [[ $reason == probe_failed ]]
+    probe_with_cancellation true
+    [[ $reason == response ]]
+)
+
+(
+    source <(sed '/^action=/,$d' "$root/control.sh")
     router_dns_address=192.168.1.1,192.168.1.2
     router_dns_network=432902426637
     token=test-session

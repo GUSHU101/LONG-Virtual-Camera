@@ -610,7 +610,15 @@ probe_with_cancellation() {
         # Close inside the subprocess. mksh can otherwise preserve a copy of
         # the descriptor while applying temporary redirections to a group.
         exec 9>&-
-        if "$@"; then echo response; else echo "${reason:-probe_failed}"; fi
+        reason=probe_failed
+        if "$@"; then
+            echo response
+        else
+            # A previous successful stage must never be reused by a bare
+            # failure such as a truncated DNS reply or an unavailable socket.
+            if [ "$reason" = response ]; then reason=probe_failed; fi
+            echo "$reason"
+        fi
     ) > "$probe.result" &
     probe_pid=$!
     while kill -0 "$probe_pid" 2>/dev/null; do
