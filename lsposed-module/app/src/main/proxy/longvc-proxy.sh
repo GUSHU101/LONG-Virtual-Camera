@@ -395,7 +395,7 @@ router_dns_reply() {
         return 1
     fi
     dns_result=0
-    CLASSPATH="$PWD/$ROUTER_DNS_PROBE" timeout -k 0.2 7 app_process /system/bin \
+    CLASSPATH="$PWD/$ROUTER_DNS_PROBE" timeout -k 0.2 10 app_process /system/bin \
         com.gushu.longvc.RouterDnsProbe >/dev/null 2>&1 || dns_result=$?
     case "$dns_result" in
         0) return 0 ;;
@@ -1004,6 +1004,10 @@ case "$action" in
                                 fail router_dns_failed "$reason"
                             fi
                             start_phase=routes
+                            # A cold DNS handshake should not consume the time
+                            # available to install and verify Android policy rules.
+                            route_start=$(uptime_seconds) || { stop_core || fail recovery_unverified; fail io; }
+                            startup_deadline=$((route_start + 6))
                             if ! owned_core "$child" || ! read_network || ! route_coverage ||
                                 ! initial_policy_status; then
                                 startup_failure=start_route_timeout

@@ -10,7 +10,9 @@ import java.net.Socket;
 import java.util.concurrent.FutureTask;
 
 public final class RouterDnsProbe {
-    private static final int READ_TIMEOUT = 4000;
+    // A cold upstream tunnel may need to authenticate and establish HTTPS
+    // before the DNS answer is available. A valid response returns immediately.
+    private static final int READ_TIMEOUT = 8000;
     private static final int MAX_REPLY = 4096;
     private static final InetSocketAddress LISTENER = new InetSocketAddress("127.0.0.1", 15353);
 
