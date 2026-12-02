@@ -23,6 +23,17 @@ final class RootProxyController {
         double megabitsPerSecond() { return 8_000_000 * 8.0 / (downloadMillis * 1000); }
     }
     enum StartupBlocker { NONE, TUN, REDIRECT, UNKNOWN }
+    record StartFailure(String phase, String code, long epochSeconds) {
+        static StartFailure read(RootShell.Result result) {
+            for (String line : result.output.split("\\R")) {
+                if (line.matches("proxy_start_failure=(config|upstream|routes|tun) [a-z_]{1,40} [0-9]{1,12}")) {
+                    String[] values = line.substring("proxy_start_failure=".length()).split(" ");
+                    return new StartFailure(values[0], values[1], Long.parseLong(values[2]));
+                }
+            }
+            return null;
+        }
+    }
 
     record TimezoneStatus(boolean enabled, String state, String id) {
         private static final TimezoneStatus OFF = new TimezoneStatus(false, "", "");
@@ -45,10 +56,11 @@ final class RootProxyController {
 
     record Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location,
                        StartupBlocker startupBlocker, String blockerDetail, TimezoneStatus timezone,
-                       TimezoneStatus locale, boolean regionStatusKnown, String session, ProxyProfileStore.Saved activeNode) {
+                       TimezoneStatus locale, boolean regionStatusKnown, String session,
+                       ProxyProfileStore.Saved activeNode, StartFailure startFailure) {
         Observation(String code, long healthSeconds, boolean policyLimited, SpeedSample speed, ProxyLocation location) {
             this(code, healthSeconds, policyLimited, speed, location, StartupBlocker.UNKNOWN, "",
-                    TimezoneStatus.OFF, TimezoneStatus.OFF, false, null, null);
+                    TimezoneStatus.OFF, TimezoneStatus.OFF, false, null, null, null);
         }
         Observation(String code, long healthSeconds, boolean policyLimited) { this(code, healthSeconds, policyLimited, null, null); }
     }
@@ -254,7 +266,8 @@ final class RootProxyController {
         }
         return new Observation(code, healthSeconds, result.hasLine("proxy_policy=partial"), null, null, blocker,
                 blockerDetail(result, blocker), TimezoneStatus.read(result, "proxy_timezone"),
-                TimezoneStatus.read(result, "proxy_locale"), result.ok() && !"unknown".equals(code), session, active);
+                TimezoneStatus.read(result, "proxy_locale"), result.ok() && !"unknown".equals(code),
+                session, active, StartFailure.read(result));
     }
 
     String setTimezoneFollow(boolean enabled) throws Exception {
@@ -416,7 +429,7 @@ final class RootProxyController {
             if (stopping || generation != GENERATION.get()) return new Observation("cancelled", 0, false);
             ProxyDns resolver = resolvers[i];
             Observation result = attempt.run(resolver);
-            if (i == resolvers.length - 1 || !resolver.retryable(result.code())) {
+            if (i == resolvers.length - 1 || !ProxyDns.retryable(result.code())) {
                 return new Observation(resolver.identifySuccess(result.code()), 0, false, result.speed(), result.location());
             }
         }

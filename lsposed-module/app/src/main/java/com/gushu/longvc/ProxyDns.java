@@ -21,10 +21,11 @@ enum ProxyDns {
         return probe ? new ProxyDns[]{SYSTEM, CLOUDFLARE, GOOGLE} : new ProxyDns[]{SYSTEM};
     }
 
-    boolean retryable(String outcome) {
-        // The public resolver is attempted only after the system reports a DNS failure.
-        // A subsequent bounded DoH probe can itself time out before returning an error.
-        return "dns_failed".equals(outcome) || (this == CLOUDFLARE && "probe_timeout".equals(outcome));
+    static boolean retryable(String outcome) {
+        // A resolver can stall or return an address that cannot be reached.
+        // Authentication, certificate and controller errors are terminal.
+        return "dns_failed".equals(outcome) || "probe_timeout".equals(outcome)
+                || "connection_failed".equals(outcome);
     }
 
     String identifySuccess(String outcome) {

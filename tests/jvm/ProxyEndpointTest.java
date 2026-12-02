@@ -34,9 +34,9 @@ public final class ProxyEndpointTest {
                 new ProxyDns[]{ProxyDns.SYSTEM, ProxyDns.CLOUDFLARE, ProxyDns.GOOGLE}), "Resolver order");
         require(Arrays.equals(ProxyDns.AUTO.attempts(true, false), new ProxyDns[]{ProxyDns.SYSTEM}), "Preflight disabled");
         require(Arrays.equals(ProxyDns.GOOGLE.attempts(false, true), new ProxyDns[]{ProxyDns.SYSTEM}), "Literal override");
-        require(ProxyDns.SYSTEM.retryable("dns_failed") && !ProxyDns.SYSTEM.retryable("probe_timeout")
-                && ProxyDns.CLOUDFLARE.retryable("probe_timeout") && !ProxyDns.CLOUDFLARE.retryable("timeout")
-                && !ProxyDns.CLOUDFLARE.retryable("auth_failed") && !ProxyDns.CLOUDFLARE.retryable("tls_failed"),
+        require(ProxyDns.retryable("dns_failed") && ProxyDns.retryable("probe_timeout")
+                && ProxyDns.retryable("connection_failed") && !ProxyDns.retryable("timeout")
+                && !ProxyDns.retryable("auth_failed") && !ProxyDns.retryable("tls_failed"),
                 "Fallback must not hide upstream errors or retry an uncertain mutation");
         require("verified_google".equals(ProxyDns.GOOGLE.identifySuccess("verified"))
                 && "downloaded_cloudflare".equals(ProxyDns.CLOUDFLARE.identifySuccess("downloaded"))

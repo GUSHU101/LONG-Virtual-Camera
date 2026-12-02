@@ -299,6 +299,11 @@
     <string name="proxy_tls_failed">TLS 证书校验失败。请核对证书名称与信任链。</string>
     <string name="proxy_dns_failed">域名解析失败。请检查网关域名和测试链接，可切换「代理网关域名解析」后重试。</string>
     <string name="proxy_tun_probe_failed">上游可单独测试，但本次系统 TUN 连通性测试失败。请查看当前路由状态。</string>
+    <string name="proxy_last_start_failure">%1$s · 上次启动失败 · %2$s\n%3$s</string>
+    <string name="proxy_start_phase_config">核心配置</string>
+    <string name="proxy_start_phase_upstream">上游连通检查</string>
+    <string name="proxy_start_phase_routes">TUN 路由</string>
+    <string name="proxy_start_phase_tun">TUN 连通检查</string>
     <string name="appearance_title">外观与体验</string>
     <string name="theme_setting">主题模式</string>
     <string name="theme_action">切换主题</string>

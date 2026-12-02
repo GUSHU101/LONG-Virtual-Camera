@@ -71,6 +71,7 @@ public final class ProxyActivity extends Activity {
     private TextView startupBlockerStatus;
     private TextView startupBlockerDetails;
     private TextView controlResult;
+    private TextView startFailureStatus;
     private TextView speedResult;
     private TextView locationStatus;
     private TextView locationCoordinates;
@@ -368,6 +369,9 @@ public final class ProxyActivity extends Activity {
         startupBlockerStatus.setTextColor(getColor(R.color.warning));
         controlResult = result(controls);
         controlResult.setId(R.id.proxy_connection_result);
+        startFailureStatus = result(controls);
+        startFailureStatus.setId(R.id.proxy_last_start_failure);
+        startFailureStatus.setTextColor(getColor(R.color.warning));
         speedResult = result(controls);
         speedResult.setId(R.id.proxy_speed_result);
         recover = button(R.string.proxy_stop, R.style.DangerButton, this::stopProxy);
@@ -903,6 +907,7 @@ public final class ProxyActivity extends Activity {
                     }
                     showResult(routeStatus, observation, 0);
                     showStartupBlocker(observation, blockerMessage);
+                    showStartFailure(observation.startFailure());
                     if (observation.regionStatusKnown()) {
                         if (activeResult != timezoneStatus) showTimezone(observation.timezone());
                         if (activeResult != localeStatus) showLocale(observation.locale());
@@ -933,6 +938,24 @@ public final class ProxyActivity extends Activity {
             case REDIRECT -> R.string.proxy_blocker_redirect;
             default -> 0;
         };
+    }
+
+    private void showStartFailure(RootProxyController.StartFailure failure) {
+        if (failure == null || proxyRunning) {
+            startFailureStatus.setVisibility(View.GONE);
+            return;
+        }
+        int phase = switch (failure.phase()) {
+            case "config" -> R.string.proxy_start_phase_config;
+            case "upstream" -> R.string.proxy_start_phase_upstream;
+            case "tun" -> R.string.proxy_start_phase_tun;
+            default -> R.string.proxy_start_phase_routes;
+        };
+        String time = DateFormat.getTimeFormat(this).format(new Date(failure.epochSeconds() * 1000));
+        String detail = getString(R.string.proxy_last_start_failure, time, getString(phase),
+                getString(statusText(failure.code())));
+        if (!detail.contentEquals(startFailureStatus.getText())) startFailureStatus.setText(detail);
+        startFailureStatus.setVisibility(View.VISIBLE);
     }
 
     private void showStartupBlocker(RootProxyController.Observation observation, int message) {
@@ -1177,6 +1200,7 @@ public final class ProxyActivity extends Activity {
         boolean connectionOperation = target == controlResult || starting;
         if (connectionOperation) {
             routeRevision++;
+            startFailureStatus.setVisibility(View.GONE);
             invalidateExitLocation(locationIdle());
         }
         RootProxyController.DownloadRequest request = target == speedResult ? speedRequest : null;

@@ -15,13 +15,22 @@ MODE=session.managed
 FENCE=stop.epoch
 HEALTH_URL=health.url
 HEALTH=health.state
+START_FAILURE=start.failure
+start_phase=''
 IFACE=lvcproxy0
 TABLE=39761
 RULE_START=8850
 RULE_END=8860
 CONFIG=active.json
 
-fail() { printf 'proxy=%s\n' "$1"; exit 1; }
+fail() {
+    if [ -n "${start_phase:-}" ] && [ "$1" != cancelled ]; then
+        printf '%s %s %s\n' "$start_phase" "${2:-$1}" "$(date +%s)" > "$START_FAILURE.tmp" &&
+            mv -f -- "$START_FAILURE.tmp" "$START_FAILURE" || true
+    fi
+    printf 'proxy=%s\n' "$1"
+    exit 1
+}
 
 network() { timeout -k 0.2 0.8 "$@"; }
 route_awk() {
@@ -383,6 +392,7 @@ fetch_error() {
         *x509:*|*'certificate verify'*) reason=tls_failed ;;
         *'authentication failed'*|*'status code 407'*|*'invalid credentials'*) reason=auth_failed ;;
         *'no such host'*|*'lookup '*|*'resolve domain'*|*'DNS query'*|*'name resolution'*) reason=dns_failed ;;
+        *'i/o timeout'*|*'deadline exceeded'*|*'timed out'*) reason=probe_timeout ;;
         *) reason=connection_failed ;;
     esac
     return 1
@@ -593,6 +603,26 @@ record_health() {
     printf '%s %s\n' "$1" "$(date +%s)" > "$HEALTH.tmp" && mv -f -- "$HEALTH.tmp" "$HEALTH"
 }
 
+check_health_link() {
+    # The caller releases session.lock before any request. A stop or node
+    # switch can proceed while the check is waiting on a remote server.
+    if [ -z "$1" ]; then return 0; fi
+    probe=$(mktemp health-probe.XXXXXX) || return 0
+    if probe_with_cancellation tun_probe "$1"; then
+        health_result=healthy
+    elif [ "$reason" = dns_failed ]; then
+        health_result=health_dns_failed
+    else
+        health_result=health_probe_failed
+    fi
+    rm -f -- "$probe" "$probe.result"
+    exec 9>session.lock
+    if flock -xn 8 8>&9 && ! cancelled && current_session && [ "$session" = "$2" ] &&
+        [ "$(cat "$READY" 2>/dev/null)" = "$2" ] && running; then
+        record_health "$health_result" || true
+    fi
+}
+
 # LONGVC_TIMEZONE_CONTROL
 
 [ "$(id -u)" = 0 ] || fail no_root
@@ -646,16 +676,9 @@ if [ "$action" = watch ]; then
                 elif [ "$network_check" -eq 2 ]; then
                     record_health health_conflict_unknown
                 elif [ "$health_tick" -eq 0 ] && [ -s "$HEALTH_URL" ]; then
-                    url=$(cat "$HEALTH_URL")
-                    probe=$(mktemp probe.XXXXXX) || exit 1
-                    if probe_with_cancellation tun_probe "$url"; then
-                        record_health healthy
-                    elif [ "$reason" = dns_failed ]; then
-                        record_health health_dns_failed
-                    elif [ "$reason" != cancelled ]; then
-                        record_health health_probe_failed
-                    fi
-                    rm -f -- "$probe" "$probe.result"
+                    url=$(cat "$HEALTH_URL" 2>/dev/null || true)
+                    exec 9>&-
+                    check_health_link "$url" "$2"
                 elif [ -f "$HEALTH" ] && grep -Eq '^(route_unverified|health_conflict(_unknown)?) ' "$HEALTH"; then
                     rm -f -- "$HEALTH"
                 fi
@@ -682,6 +705,11 @@ fi
 case "$action" in
     status)
         timezone_status
+        if [ "${2:-}" = blockers ] && [ -f "$START_FAILURE" ] &&
+            IFS=' ' read -r failure_phase failure_code failure_time failure_extra < "$START_FAILURE" &&
+            [ -z "$failure_extra" ]; then
+            printf 'proxy_start_failure=%s %s %s\n' "$failure_phase" "$failure_code" "$failure_time"
+        fi
         if current_session && [ -f start.epoch ] && [ "$(fence)" != "$(cat start.epoch 2>/dev/null)" ]; then
             recovery=$(cat last_recovery 2>/dev/null || true)
             case "$recovery" in recovery_retrying|recovery_unverified) echo "proxy=$recovery" ;; *) echo proxy=stop_pending ;; esac
@@ -730,14 +758,17 @@ case "$action" in
         trap 'rm -f -- "$CONFIG" "$probe" "$probe.result" ${startup:+"$startup"}' EXIT
         IFS= read -r upstream || fail invalid_configuration
         cat > "$CONFIG"
+        start_phase=config
         probe_with_cancellation check_config || fail "$reason"
         if [ -n "$url" ]; then
+            start_phase=upstream
             valid_url "$url" || fail invalid_configuration
             printf '%s\n' "$upstream" > "$probe"
             unset upstream
             probe_with_cancellation fetch "$probe" upstream "$url" || fail "$reason"
         fi
         cancelled && fail cancelled
+        start_phase=routes
         rm -f -- "$ROUTES" "$OWNED4" "$OWNED6" "$READY" last_recovery "$HEALTH" "$HEALTH_URL"
         context=$(session_context) || fail io
         token=$(cat /proc/sys/kernel/random/uuid) || fail io
@@ -783,10 +814,18 @@ case "$action" in
                     fail io
                 fi
                 if [ -n "$url" ]; then
-                    if ! probe_with_cancellation tun_probe "$url" || ! route_layout || ! owned_core "$child"; then
+                    start_phase=tun
+                    if ! probe_with_cancellation tun_probe "$url"; then
+                        cause=$reason
                         stop_core || fail recovery_unverified
                         cancelled && fail cancelled
-                        fail tun_probe_failed
+                        fail tun_probe_failed "$cause"
+                    fi
+                    start_phase=routes
+                    if ! route_layout || ! owned_core "$child"; then
+                        stop_core || fail recovery_unverified
+                        cancelled && fail cancelled
+                        fail tun_probe_failed route_unverified
                     fi
                 fi
                 if cancelled; then stop_core || fail recovery_unverified; fail cancelled; fi
@@ -801,6 +840,7 @@ case "$action" in
                     stop_core || fail recovery_unverified
                     fail io
                 fi
+                rm -f -- "$START_FAILURE" || true
                 start_timezone_watch
                 printf 'proxy_session=%s\n' "$token"
                 if [ -n "$url" ]; then echo proxy=verified; else echo proxy=routed; fi

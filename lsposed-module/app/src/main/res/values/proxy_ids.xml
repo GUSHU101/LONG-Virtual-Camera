@@ -8,6 +8,7 @@
     <item name="proxy_save_node" type="id" />
     <item name="proxy_node_result" type="id" />
     <item name="proxy_connection_result" type="id" />
+    <item name="proxy_last_start_failure" type="id" />
     <item name="proxy_speed_result" type="id" />
     <item name="proxy_diagnostic_result" type="id" />
     <item name="proxy_enable" type="id" />

@@ -185,6 +185,20 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "tools")) {
+        if (getenv("START_PROBE_TIMEOUT")) {
+            fputs("dial tcp: i/o timeout\n", stderr);
+            return 1;
+        }
+        if (!strcmp(argv[argc - 1], "http://192.0.2.1/health")) {
+            FILE *flag = fopen("health-fetch-started", "w");
+            if (!flag) return 1;
+            fclose(flag);
+            for (int i = 0; i < 180; i++) {
+                if (!access("health-fetch-release", F_OK)) return 0;
+                usleep(25000);
+            }
+            return 1;
+        }
         const char *location = getenv("LOCATION_CASE");
         if (location && !strcmp(argv[argc - 1], "https://get.geojs.io/v1/ip/geo.json")) {
             if (!strcmp(location, "tun") || !strcmp(location, "tun-changed")) {
@@ -255,6 +269,10 @@ speed_result=$(printf '{}' | SPEED_CASE=full control download)
 [[ $(printf '{}' | SPEED_CASE=long control download || true) == proxy=download_invalid ]]
 [[ $(printf '{}' | SPEED_CASE=denied control download || true) == proxy=auth_failed ]]
 [[ $(control status) == proxy=stopped ]]
+[[ $(printf 'http://192.0.2.1/\n{}\n{}\n' | START_PROBE_TIMEOUT=1 control start || true) == proxy=probe_timeout ]]
+failure_status=$(control status blockers)
+[[ $failure_status =~ ^proxy_start_failure=upstream\ probe_timeout\ [0-9]+$'\n'proxy_blocker=none$'\n'proxy=stopped$ ]]
+rm "$root/start.failure"
 "$root/sing-box" run -c active.json &
 fixture_pid=$!
 for ((i = 0; i < 20; i++)); do
@@ -345,6 +363,26 @@ wait "$speed_task" || true
 ! kill -0 "$speed_pid" 2>/dev/null
 [[ $(control fence) == "$fence" ]]
 [[ $(NETWORK=ready control status) == proxy=routed ]]
+printf 'http://192.0.2.1/health\n' > "$root/health.url"
+NETWORK=ready control watch test-session &
+health_task=$!
+for ((i = 0; i < 110; i++)); do
+    [[ -f "$root/health-fetch-started" ]] && break
+    sleep 0.05
+done
+[[ -f "$root/health-fetch-started" ]]
+exec 9>"$root/session.lock"
+flock -xn 8 8>&9
+cp "$root/session.id" "$root/original-session"
+sed -i 's/test-session/new-session/' "$root/session.id"
+printf 'new-session\n' > "$root/session.ready"
+exec 9>&-
+touch "$root/health-fetch-release"
+wait "$health_task"
+[[ ! -e "$root/health.state" ]]
+mv "$root/original-session" "$root/session.id"
+printf 'test-session\n' > "$root/session.ready"
+rm "$root/health.url"
 printf 'corrupted\n' > "$root/owned.4"
 [[ $(NETWORK=ready control status) == proxy=route_unverified ]]
 cp "$root/rules4" "$root/owned.4"
