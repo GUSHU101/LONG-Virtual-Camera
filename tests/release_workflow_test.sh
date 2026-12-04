@@ -15,7 +15,7 @@ for channel in development production; do
   grep -Fxq 'version=v2.3.4-rc.1' "$temp/metadata"
   grep -Fxq 'version_code=2003004' "$temp/metadata"
   grep -Fxq "variant=$variant" "$temp/metadata"
-  grep -Fxq "artifact=LONG-Virtual-Camera-v2.3.4-rc.1-LSPosed-arm64-$suffix" "$temp/metadata"
+  grep -Fxq "artifact=LONG-Virtual-Camera-v2.3.4-rc.1-Root-arm64-$suffix" "$temp/metadata"
   grep -Fxq "commit=$commit" "$temp/metadata"
   : > "$temp/metadata"
 done
@@ -38,7 +38,7 @@ export PATH="$PWD/bin:$PATH"
 export GITHUB_REPOSITORY=example/longvc GITHUB_RUN_ID=123 GITHUB_REF_TYPE=branch
 export GITHUB_REF_NAME=main GH_TOKEN=fixture GITHUB_STEP_SUMMARY="$PWD/summary"
 export RELEASE_VERSION=v2.0.22 BUILD_COMMIT=1111111111111111111111111111111111111111
-export ARTIFACT_NAME="LONG-Virtual-Camera-$RELEASE_VERSION-LSPosed-arm64-release"
+export ARTIFACT_NAME="LONG-Virtual-Camera-$RELEASE_VERSION-Root-arm64-release"
 export TEST_DIR="$PWD"
 
 apk="$ARTIFACT_NAME.apk"

@@ -1,6 +1,6 @@
 # Android runtime architecture
 
-The product is the ARM64 Android APK in `lsposed-module` and its native payload in `engines/camreplace/android`. The static LSPosed scope contains `system`. The APK runs a verified Root controller to manage one instance of the native pipeline on the phone.
+The product is the ARM64 Android APK in `lsposed-module` and its native payload in `engines/camreplace/android`. The APK runs a verified Root controller to manage one instance of the native pipeline on the phone.
 
 Local video and images publish NV21 through the same triple-buffered file used by OBS H.264. Local audio and OBS AAC publish S16LE into the same PCM ring. Video and photo share a feed and have separate enable flags. Microphone replacement uses an explicit lease. While the microphone is off, the original device microphone handles capture.
 

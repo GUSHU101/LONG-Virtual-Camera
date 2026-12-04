@@ -24,7 +24,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
-import java.util.Collections;
 import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
@@ -33,11 +32,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
-import io.github.libxposed.service.XposedService;
-import io.github.libxposed.service.HookedTarget;
-
-public final class MainActivity extends Activity
-        implements LongVcApplication.ServiceStateListener {
+public final class MainActivity extends Activity {
     private static final int PICK_VIDEO = 1001;
     private static final int PICK_IMAGE = 1002;
     private static final int PICK_AUDIO = 1003;
@@ -69,8 +64,6 @@ public final class MainActivity extends Activity
     private DashboardView dashboard;
     private StudioPreview studioPreview;
     private StudioEvents studioEvents;
-    private XposedService xposedService;
-    private TextView frameworkStatus;
     private TextView rootStatus;
     private TextView visualConfiguration;
     private TextView mediaAudioConfig;
@@ -95,7 +88,6 @@ public final class MainActivity extends Activity
     private Switch obsAudioSwitch;
     private Button rootButton;
     private Button installButton;
-    private Button scopeButton;
     private Button refreshButton;
     private Button selectVideoButton;
     private Button selectImageButton;
@@ -112,8 +104,6 @@ public final class MainActivity extends Activity
     private boolean documentPickerOpen;
     private boolean obsAudioEdited;
     private boolean obsAudioOnly;
-    private boolean canRequestSystemScope;
-    private boolean destroyed;
     private RuntimeState lastState;
 
     @Override
@@ -137,7 +127,6 @@ public final class MainActivity extends Activity
         rootController = new RootController(getApplicationContext());
         operations = ((LongVcApplication) getApplication()).studioOperations();
 
-        frameworkStatus = findViewById(R.id.framework_status);
         rootStatus = findViewById(R.id.root_status);
         visualConfiguration = findViewById(R.id.visual_configuration);
         mediaAudioConfig = findViewById(R.id.media_audio_config);
@@ -173,7 +162,6 @@ public final class MainActivity extends Activity
         rootButton = findViewById(R.id.root_button);
         installButton = findViewById(R.id.install_button);
         stopButton = findViewById(R.id.header_stop_button);
-        scopeButton = findViewById(R.id.scope_button);
         refreshButton = findViewById(R.id.refresh_button);
         selectVideoButton = findViewById(R.id.select_video_button);
         selectImageButton = findViewById(R.id.select_image_button);
@@ -232,11 +220,8 @@ public final class MainActivity extends Activity
         installButton.setOnClickListener(view -> runOperation("正在校验并安装 ARM64 载荷…",
                 RootController::installAndReadStatus));
         stopButton.setOnClickListener(view -> confirmStop());
-        refreshButton.setOnClickListener(view -> {
-            renderFramework();
-            runOperation(getString(R.string.runtime_read_pending), RootController::requestRootAndReadStatus);
-        });
-        scopeButton.setOnClickListener(view -> requestSystemScope());
+        refreshButton.setOnClickListener(view -> runOperation(
+                getString(R.string.runtime_read_pending), RootController::requestRootAndReadStatus));
         selectVideoButton.setOnClickListener(view -> selectDocument("video/*", PICK_VIDEO));
         selectImageButton.setOnClickListener(view -> selectDocument("image/*", PICK_IMAGE));
         selectAudioButton.setOnClickListener(view -> selectDocument("audio/*", PICK_AUDIO));
@@ -282,7 +267,6 @@ public final class MainActivity extends Activity
     @Override
     protected void onStart() {
         super.onStart();
-        LongVcApplication.addServiceStateListener(this, true);
         StudioOperations.Snapshot latest = operations.latest();
         boolean hasUnseenOperation = operations.hasUnclaimedCompletion();
         operations.attach(operationListener);
@@ -363,7 +347,6 @@ public final class MainActivity extends Activity
         if (liveVideoRead != null) liveVideoRead.cancel(true);
         liveVideoRead = null;
         liveObsStatus = null;
-        LongVcApplication.removeServiceStateListener(this);
         operations.detach(operationListener);
         studioPreview.stop();
         super.onStop();
@@ -371,7 +354,6 @@ public final class MainActivity extends Activity
 
     @Override
     protected void onDestroy() {
-        destroyed = true;
         liveVideoWorker.shutdownNow();
         dashboard.close();
         studioPreview.close();
@@ -439,12 +421,6 @@ public final class MainActivity extends Activity
             studioPreview.onLocalNetworkPermissionResult(results.length > 0
                     && results[0] == PackageManager.PERMISSION_GRANTED);
         }
-    }
-
-    @Override
-    public void onServiceStateChanged(XposedService service) {
-        xposedService = service;
-        runOnUiThreadIfAlive(this::renderFramework);
     }
 
     private void runToggle(CompoundButton button, boolean checked,
@@ -639,47 +615,6 @@ public final class MainActivity extends Activity
         if (once) studioEvents.add(StudioEvents.Level.ERROR, details);
     }
 
-    private void runOnUiThreadIfAlive(Runnable action) {
-        runOnUiThread(() -> {
-            if (!destroyed && !isDestroyed()) action.run();
-        });
-    }
-
-    private void requestSystemScope() {
-        XposedService service = xposedService;
-        if (service == null || !canRequestSystemScope) return;
-        try {
-            service.requestScope(Collections.singletonList("system"),
-                new XposedService.OnScopeEventListener() {
-                    @Override
-                    public void onScopeRequestApproved(java.util.List<String> approved) {
-                        runOnUiThreadIfAlive(() -> {
-                            if (approved.contains("system")) {
-                                showNotice(DashboardView.Notice.INFO, R.string.scope_approved_short,
-                                        getString(R.string.scope_approved, getPackageName()));
-                            } else {
-                                showScopeFailure(approved.toString());
-                            }
-                            renderFramework();
-                        });
-                    }
-
-                    @Override
-                    public void onScopeRequestFailed(String message) {
-                        runOnUiThreadIfAlive(() -> showScopeFailure(message));
-                    }
-                });
-        } catch (RuntimeException error) {
-            showScopeFailure(safeMessage(error));
-            renderFramework();
-        }
-    }
-
-    private void showScopeFailure(String message) {
-        showNotice(DashboardView.Notice.ERROR, R.string.operation_attention,
-                getString(R.string.scope_failed, RootShell.redactDiagnostic(message)));
-    }
-
     private void showNotice(DashboardView.Notice notice, int message, CharSequence details) {
         dashboard.notice(notice, getString(message), details);
         if (notice == DashboardView.Notice.ERROR) {
@@ -759,7 +694,6 @@ public final class MainActivity extends Activity
         // Emergency recovery remains actionable during a long media import.
         stopButton.setEnabled(!emergencyBusy);
         refreshButton.setEnabled(!blocked);
-        scopeButton.setEnabled(!blocked && canRequestSystemScope);
         selectVideoButton.setEnabled(!blocked && rootReady);
         selectImageButton.setEnabled(!blocked && rootReady);
         selectAudioButton.setEnabled(!blocked && rootReady);
@@ -919,67 +853,6 @@ public final class MainActivity extends Activity
         if (state.visualUsesObs()) return "电脑 OBS";
         if (!state.visualSourceReady) return "尚未选择";
         return "image".equals(state.visualKind) ? "本地图片" : "本地视频";
-    }
-
-    private void renderFramework() {
-        XposedService service = xposedService;
-        canRequestSystemScope = false;
-        if (service == null) {
-            frameworkStatus.setText(getString(R.string.framework_unbound, getPackageName()));
-            renderControls();
-            return;
-        }
-        try {
-            int api = service.getApiVersion();
-            boolean systemCap = (service.getFrameworkProperties() & XposedService.PROP_CAP_SYSTEM) != 0L;
-            boolean scoped = service.getScope().contains("system");
-            canRequestSystemScope = systemCap && !scoped;
-            int status = R.string.scope_no_capability;
-            HookedTarget systemTarget = null;
-            if (systemCap && !scoped) {
-                status = R.string.scope_not_granted;
-            } else if (systemCap) {
-                status = R.string.scope_target_unknown;
-                if (service.getApiVersion() >= 102) {
-                    status = R.string.scope_waiting_system;
-                    for (HookedTarget target : service.getRunningTargets()) {
-                        String process = target.getProcessName();
-                        if (target.getUid() != android.os.Process.SYSTEM_UID
-                                || target.getPid() <= 0) continue;
-                        if ("system_server".equals(process)) {
-                            systemTarget = target;
-                            break;
-                        }
-                        // Some frameworks expose the Android system package
-                        // or scope alias as the process name in this snapshot.
-                        if ("android".equals(process) || "system".equals(process)) {
-                            systemTarget = target;
-                        }
-                    }
-                    if (systemTarget != null) {
-                        status = switch (systemTarget.getState()) {
-                            case UP_TO_DATE -> R.string.scope_running;
-                            case STALE -> R.string.scope_stale;
-                            case RELOADING -> R.string.scope_reloading;
-                            case FAILED -> R.string.scope_reload_failed;
-                        };
-                        frameworkStatus.setText(getString(R.string.framework_target_detail,
-                                getPackageName(), service.getFrameworkName(), api,
-                                getString(status), systemTarget.getProcessName(),
-                                systemTarget.getPid()));
-                        renderControls();
-                        return;
-                    }
-                }
-            }
-            frameworkStatus.setText(getString(R.string.framework_detail,
-                    getPackageName(), service.getFrameworkName(), api, getString(status)));
-        } catch (RuntimeException error) {
-            canRequestSystemScope = false;
-            frameworkStatus.setText(getString(R.string.framework_query_failed,
-                    getPackageName(), safeMessage(error)));
-        }
-        renderControls();
     }
 
     private String buildSummary(RuntimeState state) {

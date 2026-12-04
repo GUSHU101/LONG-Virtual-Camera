@@ -9,32 +9,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODULE = ROOT / "lsposed-module" / "app" / "src" / "main"
 
 
-class LsposedModuleContractTests(unittest.TestCase):
-    def test_scope_is_system_only(self) -> None:
-        scope = (MODULE / "resources/META-INF/xposed/scope.list").read_text(
-            encoding="utf-8"
-        )
-        targets = [line.strip() for line in scope.splitlines() if line.strip()]
-        self.assertEqual(["system"], targets)
-
-        props = (MODULE / "resources/META-INF/xposed/module.prop").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("staticScope=true", props)
-        self.assertIn("targetApiVersion=102", props)
-
-    def test_ui_never_requests_per_app_scope(self) -> None:
-        activity = (MODULE / "java/com/gushu/longvc/MainActivity.java").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn('Collections.singletonList("system")', activity)
-        self.assertNotIn('requestScope(Collections.singletonList("com.', activity)
-
-        module = (MODULE / "java/com/gushu/longvc/ModuleMain.java").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("onSystemServerStarting", module)
-        self.assertNotIn("onPackageLoaded", module)
+class RootAppContractTests(unittest.TestCase):
+    def test_apk_has_no_xposed_module_entry(self) -> None:
+        self.assertFalse(any((MODULE / "resources/META-INF/xposed").glob("*")))
+        self.assertFalse((MODULE / "java/com/gushu/longvc/ModuleMain.java").exists())
+        for filename in ("MainActivity.java", "LongVcApplication.java"):
+            source = (MODULE / "java/com/gushu/longvc" / filename).read_text(encoding="utf-8")
+            self.assertNotIn("libxposed", source)
+            self.assertNotIn("requestScope(", source)
 
     def test_microphone_is_explicit_opt_in(self) -> None:
         activity = (MODULE / "java/com/gushu/longvc/MainActivity.java").read_text(
@@ -153,14 +135,13 @@ class LsposedModuleContractTests(unittest.TestCase):
         self.assertEqual("false", application.attrib.get(android + "allowBackup"))
         self.assertEqual("false", application.attrib.get(android + "usesCleartextTraffic"))
 
-    def test_build_uses_current_modern_xposed_api(self) -> None:
+    def test_build_has_no_xposed_dependencies(self) -> None:
         build = (ROOT / "lsposed-module/app/build.gradle").read_text(encoding="utf-8")
         wrapper = (
             ROOT / "lsposed-module/gradle/wrapper/gradle-wrapper.properties"
         ).read_text(encoding="utf-8")
         self.assertIn('compileSdk = 37', build)
-        self.assertIn('io.github.libxposed:api:102.0.0', build)
-        self.assertIn('io.github.libxposed:service:102.0.0', build)
+        self.assertNotIn('io.github.libxposed', build)
         self.assertIn('gradle-9.5.1-bin.zip', wrapper)
         self.assertIn('distributionSha256Sum=', wrapper)
         self.assertIn('machine != 0xb7', build)
@@ -287,16 +268,13 @@ class LsposedModuleContractTests(unittest.TestCase):
                         activity.index("startActivityForResult(intent, requestCode)"))
         self.assertIn("outState.putBoolean(PICKER_OPEN, documentPickerOpen)", activity)
 
-    def test_scope_health_requires_current_system_server(self) -> None:
-        activity = (MODULE / "java/com/gushu/longvc/MainActivity.java").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn('"system_server".equals(process)', activity)
-        self.assertIn('"android".equals(process) || "system".equals(process)', activity)
-        self.assertIn("target.getUid() != android.os.Process.SYSTEM_UID", activity)
-        self.assertIn("case UP_TO_DATE -> R.string.scope_running", activity)
-        self.assertIn("case STALE -> R.string.scope_stale", activity)
-        self.assertIn("framework_unbound, getPackageName()", activity)
+    def test_output_controls_use_root_status(self) -> None:
+        activity = (MODULE / "java/com/gushu/longvc/MainActivity.java").read_text(encoding="utf-8")
+        layout = (MODULE / "res/layout/studio_monitor.xml").read_text(encoding="utf-8")
+        self.assertIn("boolean outputsKnown = rootReady && lastState.controllerVerified;", activity)
+        self.assertIn("RootController::requestRootAndReadStatus", activity)
+        self.assertIn("@+id/root_button", layout)
+        self.assertNotIn("@+id/scope_button", layout)
 
     def test_install_verifies_before_disarming_rollback(self) -> None:
         installer = (MODULE / "java/com/gushu/longvc/PayloadInstaller.java").read_text(

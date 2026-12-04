@@ -234,7 +234,6 @@ android {
 
     packaging {
         resources {
-            merges += ["META-INF/xposed/*"]
             excludes += [
                     "META-INF/AL2.0",
                     "META-INF/LGPL2.1",
@@ -248,9 +247,7 @@ android {
         abortOnError = true
         checkReleaseBuilds = true
         warningsAsErrors = true
-        // Gradle 9.5.1 is deliberately aligned with the upstream libxposed
-        // API 102 example; do not turn a newer-wrapper notification into a
-        // release failure while the official template remains pinned here.
+        // The Gradle wrapper and AGP are deliberately pinned in this project.
         disable "OldTargetApi", "AndroidGradlePluginVersion"
     }
 }
@@ -265,6 +262,4 @@ dependencies {
     implementation "androidx.media3:media3-ui:1.11.1"
     compileOnly "androidx.annotation:annotation-experimental:1.4.1"
     compileOnly "androidx.annotation:annotation-jvm:1.8.1"
-    compileOnly "io.github.libxposed:api:102.0.0"
-    implementation "io.github.libxposed:service:102.0.0"
 }

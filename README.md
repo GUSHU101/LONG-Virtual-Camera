@@ -1,6 +1,6 @@
 # LONG Virtual Camera
 
-LONG Virtual Camera 是面向自有或明确授权测试设备的 Android ARM64 应用。安装一个 APK 即可管理本地视频、图片、可选本地音频和 OBS。日常操作在手机控制面板完成。APK 可选接入 LSPosed 查看框架诊断。Windows 主程序、Python UI 和桌面打包入口已从当前源码树移除，历史版本仍可在 Git 中查阅。
+LONG Virtual Camera 是面向自有或明确授权测试设备的 Android ARM64 应用。安装一个 APK 即可管理本地视频、图片、可选本地音频和 OBS。日常操作在手机的 Root 控制面板完成，无需 LSPosed。Windows 主程序、Python UI 和桌面打包入口已从当前源码树移除，历史版本仍可在 Git 中查阅。
 
 ## 手机端使用
 
@@ -9,7 +9,7 @@ LONG Virtual Camera 是面向自有或明确授权测试设备的 Android ARM64 
 3. 只有要替换麦克风时才选择音频并打开虚拟麦克风。开关关闭时使用手机自带麦克风。选择本地音频不会切换画面来源。
 4. 使用“停止全部并恢复系统服务”结束媒体替换和 Root 代理。对话框也提供“仅停止媒体替换”。
 
-已使用支持 libxposed API 102 的 LSPosed 时，可选用 `system` 作用域查看模块加载诊断。手机面板的 Root 操作独立于 LSPosed 的连接和作用域。系统媒体输出还取决于设备固件、SELinux 策略及实际使用的 CameraService、gralloc 和 Audio HAL 路径。以面板显示的系统输出状态为准。
+系统媒体输出取决于设备固件、SELinux 策略及实际使用的 CameraService、gralloc 和 Audio HAL 路径。监控面板提供输入和系统队列状态。验证拍照和录像时请以保存的文件为准。
 
 ## Root 透明代理
 
@@ -97,7 +97,7 @@ Windows 开发机可用 `lsposed-module\gradlew.bat` 执行相同的 Gradle 任�
 
 版本号格式为 `vMAJOR.MINOR.PATCH`，例如 `v2.0.43`。两个渠道使用各自的应用 ID 和签名，可分别安装。同一渠道覆盖升级时使用等于或高于已安装版本的版本号，并沿用相同签名。
 
-旧 CI 开发包使用过一次性签名，需要先卸载旧 APK，再安装固定签名版。通过控制面板导入的媒体和来源配置保存在独立的 `/data/cr` 下。首次重装后，在 Root 管理器为新安装的 App 恢复授权。打开控制面板，用“校验并安装载荷”加载新 APK 的系统组件。如需继续查看 LSPosed 诊断，可恢复 `system` 作用域。
+旧 CI 开发包使用过一次性签名，需要先卸载旧 APK，再安装固定签名版。通过控制面板导入的媒体和来源配置保存在独立的 `/data/cr` 下。首次重装后，在 Root 管理器为新安装的 App 恢复授权。打开控制面板，用“校验并安装载荷”加载新 APK 的系统组件。
 
 ### 构建签名设置
 
@@ -112,4 +112,4 @@ Windows 开发机可用 `lsposed-module\gradlew.bat` 执行相同的 Gradle 任�
 
 当前测试覆盖桌面端移除、APK 契约、恢复故障注入和原生像素布局。设备上的相机、麦克风以及 OBS 全链路仍需在对应固件实测。
 
-[模块操作说明](docs/LSPOSED-ROOT-MODULE.md) · [架构](docs/ARCHITECTURE.md) · [上游代码审计](docs/UPSTREAM-CODE-AUDIT.md) · [许可证及来源](NOTICE)
+[Root 控制面板说明](docs/ROOT-APP.md) · [架构](docs/ARCHITECTURE.md) · [上游代码审计](docs/UPSTREAM-CODE-AUDIT.md) · [许可证及来源](NOTICE)
