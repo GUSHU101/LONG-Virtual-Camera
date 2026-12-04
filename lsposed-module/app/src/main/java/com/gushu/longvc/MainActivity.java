@@ -333,7 +333,7 @@ public final class MainActivity extends Activity
     }
 
     private void refreshOnEntry() {
-        runOperation("正在检查 LSPosed 与 root 状态…", RootController::requestRootAndReadStatus);
+        runOperation(getString(R.string.runtime_read_pending), RootController::requestRootAndReadStatus);
     }
 
     @Override

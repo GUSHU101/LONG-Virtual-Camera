@@ -41,7 +41,7 @@
     <string name="video_input_quality_hint">已收到 %1$s 的替换输入帧。更高分辨率的素材可保留更多细节。</string>
     <string name="open_source_settings">配置来源</string>
     <string name="change_source">更换来源</string>
-    <string name="scope_title">LSPosed 作用域</string>
+    <string name="scope_title">LSPosed 诊断（可选）</string>
     <string name="scope_button">仅申请 system 作用域</string>
     <string name="root_title">Root 与载荷</string>
     <string name="root_not_checked">Root：尚未检查</string>
@@ -342,7 +342,7 @@
     <string name="obs_address_invalid">请输入有效的 RTMP 地址，例如 rtmp://192.168.1.10:1935/longvc</string>
     <string name="source_needs_root">请先在「监控」中检查 Root 权限。</string>
     <string name="framework_checking">LSPosed：正在检查…</string>
-    <string name="framework_unbound">当前包：%1$s\nLSPosed 尚未向这个包提供服务。请在管理器中核对包名、模块开关与 system 作用域。</string>
+    <string name="framework_unbound">当前包：%1$s\nLSPosed 未连接。请在 Root 控制面板查看授权和系统输出状态。</string>
     <string name="framework_detail">当前包：%1$s\n%2$s API %3$d · %4$s</string>
     <string name="framework_target_detail">当前包：%1$s\n%2$s API %3$d · %4$s\n框架目标：%5$s · PID %6$d</string>
     <string name="framework_query_failed">当前包：%1$s\n读取 LSPosed 状态失败：%2$s</string>
