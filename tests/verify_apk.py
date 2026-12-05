@@ -16,14 +16,12 @@ def verify(apk: Path) -> None:
                    if name.startswith(prefix) and not name.endswith("/")]
         if sorted(present) != sorted(expected | {"payload.sha256"}):
             raise ValueError("APK payload has missing, duplicate or unexpected files")
-        if any(name.startswith("META-INF/xposed/") or name == "assets/xposed_init"
-               for name in archive.namelist()):
-            raise ValueError("The Root APK contains Xposed module metadata")
-        for name in archive.namelist():
-            if name.startswith("classes") and name.endswith(".dex"):
-                dex = archive.read(name)
-                if b"Lio/github/libxposed/" in dex or b"Lde/robv/android/xposed/" in dex:
-                    raise ValueError("The Root APK contains an Xposed API or service dependency")
+        scope = archive.read("META-INF/xposed/scope.list").decode().split()
+        if scope != ["system"]:
+            raise ValueError("APK scope is not system-only")
+        properties = archive.read("META-INF/xposed/module.prop").decode().splitlines()
+        if "staticScope=true" not in properties:
+            raise ValueError("APK does not declare a static LSPosed scope")
         records = archive.read(prefix + "payload.sha256").decode().splitlines()
         recorded = set()
         for line in records:
@@ -86,4 +84,4 @@ def verify(apk: Path) -> None:
 
 if __name__ == "__main__":
     verify(Path(sys.argv[1]))
-    print("Root-only APK, camera and proxy ARM64 payloads, SHA-256 manifests, and RTMP preview library verified")
+    print("APK scope, camera and proxy ARM64 payloads, SHA-256 manifests, and RTMP preview library verified")

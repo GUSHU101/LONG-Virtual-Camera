@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LONG Virtual Camera</string>
-    <string name="app_description">Root 虚拟相机与媒体控制面板</string>
+    <string name="app_description">system 作用域 LSPosed 模块与 Root 全局虚拟相机控制面板</string>
     <string name="nav_control">工作台</string>
     <string name="nav_sources">媒体</string>
     <string name="nav_diagnostics">监控</string>
@@ -41,6 +41,8 @@
     <string name="video_input_quality_hint">已收到 %1$s 的替换输入帧。更高分辨率的素材可保留更多细节。</string>
     <string name="open_source_settings">配置来源</string>
     <string name="change_source">更换来源</string>
+    <string name="scope_title">LSPosed 诊断（可选）</string>
+    <string name="scope_button">仅申请 system 作用域</string>
     <string name="root_title">Root 与载荷</string>
     <string name="root_not_checked">Root：尚未检查</string>
     <string name="root_unconfirmed">本次未能确认 Root 权限</string>
@@ -339,6 +341,19 @@
     <string name="runtime_read_pending">正在读取运行状态…</string>
     <string name="obs_address_invalid">请输入有效的 RTMP 地址，例如 rtmp://192.168.1.10:1935/longvc</string>
     <string name="source_needs_root">请先在「监控」中检查 Root 权限。</string>
+    <string name="framework_checking">LSPosed：正在检查…</string>
+    <string name="framework_unbound">当前包：%1$s\nLSPosed 未连接。请在 Root 控制面板查看授权和系统输出状态。</string>
+    <string name="framework_detail">当前包：%1$s\n%2$s API %3$d · %4$s</string>
+    <string name="framework_target_detail">当前包：%1$s\n%2$s API %3$d · %4$s\n框架目标：%5$s · PID %6$d</string>
+    <string name="framework_query_failed">当前包：%1$s\n读取 LSPosed 状态失败：%2$s</string>
+    <string name="scope_no_capability">框架未报告 system 能力</string>
+    <string name="scope_not_granted">可申请 system 作用域</string>
+    <string name="scope_target_unknown">已勾选 system；当前 API 无法确认运行目标</string>
+    <string name="scope_waiting_system">已勾选 system；框架尚未报告 system_server 加载状态</string>
+    <string name="scope_running">system_server 已加载当前模块</string>
+    <string name="scope_stale">system_server 仍加载旧版模块；需重启后确认</string>
+    <string name="scope_reloading">system_server 正在更新模块</string>
+    <string name="scope_reload_failed">system_server 模块更新失败；请查看管理器日志</string>
     <string name="operation_failed">操作失败：%1$s</string>
     <string name="camera_initialization_failed">相机模块初始化失败（错误码 17），本次未能启用请求的输出。</string>
     <string name="camera_output_unavailable">系统相机输出接口不可用（错误码 17）。</string>
@@ -372,4 +387,7 @@
     <string name="recovery_unverified">恢复未通过验证：%1$s</string>
     <string name="runtime_state_unknown">暂时无法确认运行状态。%1$s</string>
     <string name="recovery_verified">媒体服务与代理路由恢复均已验证。</string>
+    <string name="scope_approved_short">已批准 system 作用域</string>
+    <string name="scope_approved">%1$s 的 system 作用域已批准。请查看 LSPosed 作用域卡片确认进程加载。</string>
+    <string name="scope_failed">system 作用域申请失败：%1$s</string>
 </resources>

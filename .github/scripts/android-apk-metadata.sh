@@ -22,7 +22,7 @@ case "$channel" in
   production) suffix=release; variant=release ;;
   *) echo '::error::未知 APK 渠道' >&2; exit 1 ;;
 esac
-artifact="LONG-Virtual-Camera-$version-Root-arm64-$suffix"
+artifact="LONG-Virtual-Camera-$version-LSPosed-arm64-$suffix"
 commit=$(git rev-parse HEAD)
 printf 'version=%s\nversion_code=%s\nvariant=%s\nartifact=%s\ncommit=%s\n' \
   "$version" "$code" "$variant" "$artifact" "$commit" >> "$GITHUB_OUTPUT"
