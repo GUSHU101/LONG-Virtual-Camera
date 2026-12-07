@@ -433,7 +433,9 @@ final class RootProxyController {
             InetAddress[] answers = resolveNetwork(network, target.getHost());
             if (answers.length == 0) return "dns_failed";
             for (InetAddress answer : answers) if (benchmarkAddress(answer)) return "dns_failed";
-            connection = (HttpsURLConnection) network.openConnection(target, Proxy.NO_PROXY);
+            // A Network-bound socket is marked for the physical Wi-Fi route and bypasses
+            // our policy-routed TUN. Probe the same path an ordinary app connection uses.
+            connection = (HttpsURLConnection) target.openConnection(Proxy.NO_PROXY);
             connection.setConnectTimeout(4500);
             connection.setReadTimeout(4500);
             connection.setUseCaches(false);
