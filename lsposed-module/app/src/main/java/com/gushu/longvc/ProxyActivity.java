@@ -499,6 +499,7 @@ public final class ProxyActivity extends Activity {
         monitor.setMinHeight(dp(48));
         diagnostics.addView(monitor);
         label(diagnostics, R.string.proxy_intro);
+        label(diagnostics, R.string.proxy_interface_filter_hint);
         test = button(R.string.proxy_test, R.style.SecondaryButton, this::test);
         verify = button(R.string.proxy_verify, R.style.SettingsLink, this::verify);
         appTest = button(R.string.proxy_app_test, R.style.SettingsLink, this::testAppNetwork);
@@ -1307,6 +1308,8 @@ public final class ProxyActivity extends Activity {
             case "verified" -> R.string.proxy_application_verified;
             case "dns_failed" -> R.string.proxy_application_dns_failed;
             case "https_failed" -> R.string.proxy_application_https_failed;
+            case "https_timeout" -> R.string.proxy_application_https_timeout;
+            case "https_tls_failed" -> R.string.proxy_application_https_tls_failed;
             default -> 0;
         };
         if (applicationStatus != 0) message += "\n" + getString(applicationStatus);

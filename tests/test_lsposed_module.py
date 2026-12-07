@@ -20,10 +20,10 @@ class LsposedModuleContractTests(unittest.TestCase):
         props = (MODULE / "resources/META-INF/xposed/module.prop").read_text(
             encoding="utf-8"
         )
-        self.assertIn("staticScope=true", props)
+        self.assertIn("staticScope=false", props)
         self.assertIn("targetApiVersion=102", props)
 
-    def test_ui_never_requests_per_app_scope(self) -> None:
+    def test_app_interface_filter_requires_explicit_scope(self) -> None:
         activity = (MODULE / "java/com/gushu/longvc/MainActivity.java").read_text(
             encoding="utf-8"
         )
@@ -34,7 +34,9 @@ class LsposedModuleContractTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("onSystemServerStarting", module)
-        self.assertNotIn("onPackageLoaded", module)
+        self.assertIn("onPackageLoaded", module)
+        self.assertIn("android.os.Process.FIRST_APPLICATION_UID", module)
+        self.assertIn('NetworkInterface.class.getMethod("getNetworkInterfaces")', module)
 
     def test_microphone_is_explicit_opt_in(self) -> None:
         activity = (MODULE / "java/com/gushu/longvc/MainActivity.java").read_text(

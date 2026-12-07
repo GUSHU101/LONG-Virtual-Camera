@@ -123,6 +123,7 @@
     <string name="settings_title">系统设置</string>
     <string name="proxy_title">Root 透明代理</string>
     <string name="proxy_intro">局域网流量按系统路由访问。检测到路由器 DNS 返回 Fake-IP 时，发往该 IPv4 DNS 的普通查询会经过代理使用 HTTPS 解析。Android 私人 DNS 按其系统设置工作。</string>
+    <string name="proxy_interface_filter_hint">接口隐藏：在 LSPosed 中将本模块额外应用到目标 App 的作用域，并重启目标 App，即可过滤该 App 通过 Java 网络接口 API 查询到的 lvcproxy0。取消作用域即可关闭。原生接口、路由表和 Root 状态不受此过滤影响。</string>
     <string name="proxy_protocol">协议</string>
     <string-array name="proxy_protocols">
         <item>SOCKS5</item>
@@ -319,7 +320,9 @@
     <string name="proxy_application_checking">正在通过 Android 应用网络检查 DNS 和 HTTPS。</string>
     <string name="proxy_application_verified">Android 应用的域名解析和 HTTPS 访问通过。</string>
     <string name="proxy_application_dns_failed">Android 应用仍无法正常解析域名。</string>
-    <string name="proxy_application_https_failed">Android 应用已获得 DNS 地址，HTTPS 访问未通过。</string>
+    <string name="proxy_application_https_failed">Android 应用已获得 DNS 地址，但未收到有效的 HTTPS 响应。</string>
+    <string name="proxy_application_https_timeout">Android 应用已获得 DNS 地址，HTTPS 连接或读取超时。</string>
+    <string name="proxy_application_https_tls_failed">Android 应用已获得 DNS 地址，HTTPS 证书或握手失败。</string>
     <string name="appearance_title">外观与体验</string>
     <string name="theme_setting">主题模式</string>
     <string name="theme_action">切换主题</string>

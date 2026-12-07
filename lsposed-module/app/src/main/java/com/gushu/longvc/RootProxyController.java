@@ -33,12 +33,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLException;
 
 final class RootProxyController {
     record SpeedSample(long firstByteMillis, long downloadMillis) {
@@ -89,7 +93,14 @@ final class RootProxyController {
     }
     static final ExecutorService RECOVERY_WORKER = Executors.newSingleThreadExecutor();
     private static final ExecutorService DOWNLOAD_CANCELLER = Executors.newSingleThreadExecutor();
-    private static final ExecutorService NETWORK_DNS = Executors.newSingleThreadExecutor();
+    // Android's resolver may ignore interruption after our lookup timeout.
+    // Never queue the next lookup behind that stalled resolver thread.
+    private static final ExecutorService NETWORK_DNS = new ThreadPoolExecutor(0, 4, 30L, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), work -> {
+                Thread thread = new Thread(work, "longvc-network-dns");
+                thread.setDaemon(true);
+                return thread;
+            });
     private static final ExecutorService APP_NETWORK_CHECK = Executors.newSingleThreadExecutor();
     private static final String DIR = "/data/cr/proxy";
     private static final String ASSETS = "proxy/arm64-v8a/";
@@ -394,7 +405,10 @@ final class RootProxyController {
                 String code = probeApplicationNetwork(network, "https://connectivitycheck.gstatic.com/generate_204");
                 if (!"verified".equals(code)) {
                     if (applicationNetworkCheck != check || stopping || !link.equals(activeRouterLink())) return;
-                    code = probeApplicationNetwork(network, "https://example.com/");
+                    String backup = probeApplicationNetwork(network, "https://example.com/");
+                    // A DNS failure on the second hostname must not conceal a
+                    // successful resolution followed by a TCP/TLS failure on the first.
+                    if (!"dns_failed".equals(backup) || "dns_failed".equals(code)) code = backup;
                 }
                 ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
                 if (manager == null || !link.equals(activeRouterLink())
@@ -425,9 +439,15 @@ final class RootProxyController {
             connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(false);
             int response = connection.getResponseCode();
-            return response >= 200 && response < 400 ? "verified" : "https_failed";
+            // The network check measures DNS, TCP and TLS reachability. A 403
+            // or 503 is still a completed HTTPS response, not a broken tunnel.
+            return response >= 100 && response <= 599 ? "verified" : "https_failed";
         } catch (UnknownHostException unavailable) {
             return "dns_failed";
+        } catch (SocketTimeoutException unavailable) {
+            return "https_timeout";
+        } catch (SSLException unavailable) {
+            return "https_tls_failed";
         } catch (IOException unavailable) {
             return "https_failed";
         } finally {
@@ -472,7 +492,12 @@ final class RootProxyController {
     }
 
     private static InetAddress[] resolveNetwork(Network network, String hostname) throws InterruptedException {
-        Future<InetAddress[]> lookup = NETWORK_DNS.submit(() -> network.getAllByName(hostname));
+        Future<InetAddress[]> lookup;
+        try {
+            lookup = NETWORK_DNS.submit(() -> network.getAllByName(hostname));
+        } catch (RejectedExecutionException busy) {
+            return new InetAddress[0];
+        }
         try {
             return lookup.get(3500, TimeUnit.MILLISECONDS);
         } catch (ExecutionException | TimeoutException unavailable) {

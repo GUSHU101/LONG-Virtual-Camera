@@ -20,8 +20,8 @@ def verify(apk: Path) -> None:
         if scope != ["system"]:
             raise ValueError("APK scope is not system-only")
         properties = archive.read("META-INF/xposed/module.prop").decode().splitlines()
-        if "staticScope=true" not in properties:
-            raise ValueError("APK does not declare a static LSPosed scope")
+        if "staticScope=false" not in properties:
+            raise ValueError("APK does not allow optional app scopes for interface filtering")
         records = archive.read(prefix + "payload.sha256").decode().splitlines()
         recorded = set()
         for line in records:
